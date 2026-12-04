@@ -118,7 +118,7 @@ fn open_with(app: &AppHandle, original: String, translated: String, target_lang:
         .input
         .lock()
         .expect("workbench input poisoned") = Some(input.clone());
-    glance::hide(app);
+    glance::hide(app, "expand");
     wb_window::show(app);
     // 視窗在啟動時就掛載、之後只 show/hide（React 不重新掛載），所以每次展開都推事件，
     // 讓前端更新內容並清掉殘留的單字卡。

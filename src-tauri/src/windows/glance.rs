@@ -130,18 +130,31 @@ pub fn show_at_cursor(app: &AppHandle) {
             return;
         };
         position_near_cursor(&app2, &window);
-        with_panel(&window, |panel| panel.orderFrontRegardless());
-        app2.state::<GlanceState>().visible.store(true, Ordering::SeqCst);
+        let mut was_on_screen = false;
+        with_panel(&window, |panel| {
+            was_on_screen = panel.isVisible();
+            panel.orderFrontRegardless();
+        });
+        let flag_was = app2.state::<GlanceState>().visible.swap(true, Ordering::SeqCst);
+        // issues #12：旗標 false 但浮窗實際還在畫面上 = 卡住狀態（關閉路徑全被旗標擋掉）。
+        if !flag_was && was_on_screen {
+            log::warn!("glance show: was STUCK on screen (flag=false, panel visible)");
+        } else {
+            log::info!("glance show (flag was {flag_was}, panel on screen: {was_on_screen})");
+        }
     });
     touch_idle(app);
 }
 
 /// 隱藏浮窗：先通知前端淡出，120ms 後 orderOut。任意執行緒可呼叫。
-pub fn hide(app: &AppHandle) {
+/// `reason`：呼叫來源（esc / click-outside / idle / expand / frontend），只供 log 診斷。
+pub fn hide(app: &AppHandle, reason: &'static str) {
     let state = app.state::<GlanceState>();
     if !state.visible.swap(false, Ordering::SeqCst) {
+        log::info!("glance hide ({reason}) skipped: flag already false");
         return;
     }
+    log::info!("glance hide ({reason}): fading out");
     let _ = app.emit_to(GLANCE_LABEL, WILL_HIDE_EVENT, ());
     let app2 = app.clone();
     std::thread::spawn(move || {
@@ -150,10 +163,23 @@ pub fn hide(app: &AppHandle) {
         let _ = app2.run_on_main_thread(move || {
             // 淡出期間若又觸發了 show，放棄這次隱藏。
             if app3.state::<GlanceState>().visible.load(Ordering::SeqCst) {
+                log::info!("glance orderOut ({reason}) cancelled: re-shown during fade");
                 return;
             }
-            if let Some(window) = app3.get_webview_window(GLANCE_LABEL) {
-                with_panel(&window, |panel| panel.orderOut(None));
+            let Some(window) = app3.get_webview_window(GLANCE_LABEL) else {
+                log::warn!("glance orderOut ({reason}): window not found");
+                return;
+            };
+            let mut still_visible = None;
+            with_panel(&window, |panel| {
+                panel.orderOut(None);
+                still_visible = Some(panel.isVisible());
+            });
+            match still_visible {
+                Some(false) => log::info!("glance orderOut ({reason}) done"),
+                // issues #12：orderOut 呼叫了但浮窗仍在畫面上。
+                Some(true) => log::warn!("glance orderOut ({reason}) called but panel STILL visible"),
+                None => log::warn!("glance orderOut ({reason}): ns_window unavailable"),
             }
         });
     });
@@ -174,7 +200,7 @@ pub fn touch_idle(app: &AppHandle) {
         if state.idle_generation.load(Ordering::SeqCst) == generation
             && state.visible.load(Ordering::SeqCst)
         {
-            hide(&app2);
+            hide(&app2, "idle");
         }
     });
 }

@@ -162,3 +162,11 @@
 - **位置**：`monitor/pasteboard.rs:18-20`（讀 `changeCount`）＋ `monitor/mod.rs:128`（在 event-tap callback 執行緒呼叫）。
 - **現象**：`changeCount()` 於 CGEventTap 的背景執行緒讀取 `NSPasteboard.generalPasteboard`。NSPasteboard **並非保證 thread-safe**；clipboard manager 慣例上會背景輪詢 `changeCount`，故目前評估低風險、可接受，未改。
 - **狀態**：Accepted（不改）。**排查線索**：若日後出現詭異的 `changeCount` 行為（D8 的「有/無新複製」分流誤判、讀到舊值、偶發 crash），把「背景執行緒讀 NSPasteboard」列為第一個懷疑點，考慮改到主執行緒讀或加同步。
+
+### 12. Glance 空白白框卡在最上層，Esc／點外面／閒置都關不掉
+- **症狀**：2026-11-30 開蓋（09:16 完整喚醒，前晚闔蓋過夜）後，畫面出現 340 寬、白底圓角陰影但內容全空的方塊，置頂、不能拖、關不掉；再雙擊 ⌘C 翻一個字後消失。首次遇到。
+- **懷疑**：空白＝內容已套 `.hiding`（opacity 0）但卡片仍在 → `hide()` 已把 `visible` 旗標設 false，延遲 130ms 的 `orderOut` 卻沒生效（疑似闔蓋睡眠／DarkWake 期間執行）。Esc、點外面、閒置計時都以旗標為準 → 全部跳過而卡住；新的 show 把旗標設回 true 才恢復。
+- **根因**：未確認（當時 release 版 env_logger 只寫 stderr，無 log 可查）。
+- **觀察手段**：release 版 log 改寫 `~/Library/Logs/Sumi/sumi.log`；show/hide/orderOut 皆記錄（含呼叫來源）。再發生時找 `STUCK` 字樣：`glance show: was STUCK` = 證實卡住狀態；`orderOut ... STILL visible` = orderOut 有跑但沒生效；若卡住前最後一筆是 `fading out` 而無 `orderOut` = 主執行緒那步根本沒跑。
+- **修法**：暫不修，先觀察；候選修法：`hide()` 不依旗標一律 `orderOut`、關閉判斷改看實際可見性、喚醒時強制收掉、選單列加「隱藏浮窗」。
+- **狀態**：Observing

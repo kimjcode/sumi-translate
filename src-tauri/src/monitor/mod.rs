@@ -164,7 +164,7 @@ fn on_key_down(
             Press::Ignored => {}
         }
     } else if code == KEYCODE_ESCAPE && glance::is_visible(app) {
-        glance::hide(app);
+        glance::hide(app, "esc");
     } else if code == KEYCODE_RETURN
         && event.get_flags().contains(CGEventFlags::CGEventFlagCommand)
         && glance::is_visible(app)
@@ -200,6 +200,6 @@ fn on_mouse_down(app: &AppHandle, event: &CGEvent) {
         glance::touch_idle(app);
     } else {
         // 點別處：等同失焦，關閉。
-        glance::hide(app);
+        glance::hide(app, "click-outside");
     }
 }

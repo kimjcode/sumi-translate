@@ -40,7 +40,7 @@ fn glance_activity(app: AppHandle) {
 /// Glance 前端隱藏自己（展開到 Workbench 前先收掉浮窗）。
 #[tauri::command]
 fn hide_glance(app: AppHandle) {
-    windows::glance::hide(&app);
+    windows::glance::hide(&app, "frontend");
 }
 
 /// 顯示設定視窗並拿到焦點（accessory 下需先 activate）。tray「設定」、Dock reopen、首次引導共用。
@@ -94,9 +94,40 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// log 檔超過此大小，啟動時清空重來。
+const LOG_MAX_BYTES: u64 = 1024 * 1024;
+
+/// release：從 Finder/登入項啟動時 stderr 沒人接，改寫 ~/Library/Logs/Sumi/sumi.log 供事後追查。
+/// dev：維持 stderr（終端機直接看）。紅線不變：任何 log 都不含剪貼簿內容。
+fn init_logger() {
+    let mut builder = env_logger::Builder::from_env(Env::default().default_filter_or("info"));
+    builder.format_timestamp_millis();
+    if !cfg!(debug_assertions) {
+        if let Some(file) = open_log_file() {
+            builder.target(env_logger::Target::Pipe(Box::new(file)));
+        }
+    }
+    builder.init();
+}
+
+fn open_log_file() -> Option<std::fs::File> {
+    let dir = std::path::PathBuf::from(std::env::var_os("HOME")?).join("Library/Logs/Sumi");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join("sumi.log");
+    let too_big = std::fs::metadata(&path).map(|m| m.len() > LOG_MAX_BYTES).unwrap_or(false);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true);
+    if too_big {
+        opts.write(true).truncate(true);
+    } else {
+        opts.append(true);
+    }
+    opts.open(&path).ok()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    env_logger::Builder::from_env(Env::default().default_filter_or("info")).init();
+    init_logger();
 
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
