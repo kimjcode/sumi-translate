@@ -286,6 +286,7 @@ highFidelity 約 5 ms/字元，148 字元的 log 是 974ms。
 
 - **RSS 不適合當門檻：** 同一個狀態內就差 20–30 MB，(c) 甚至比 (a) 還低，雜訊比差值大。這是 macOS 記憶體壓縮造成的。
 - **footprint 穩定：** 每個狀態的範圍都在 4 MB 以內。連進 Swift／Translation 的成本是 +0.2 MB，做過翻譯後是 +2.0 MB。
+- 第 3 輪期間，主控跑過短時間的 Swift 腳本（NaturalLanguage 語言判斷和 Hans-Hant 掃描，約 17:00–17:30，不涉及翻譯，也沒有建置 App）。第 3 輪的 footprint 和前兩輪一致。
 
 **translationd（全程同一個 PID 14394，沒有重啟）：**
 
