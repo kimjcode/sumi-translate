@@ -244,7 +244,8 @@ fn translate_ms(src: &str, tgt: &str, text: &str) -> (bool, bool, u128) {
 /// - `mem`：記憶體基準 (c)。啟動 5 秒後 highFidelity、lowLatency 各翻一次固定短句，之後不再呼叫。
 /// - `idle`：檢查點 0 的閒置重測。每種模式（先 lowLatency 再 highFidelity）：閒置 IDLE_SECS →
 ///   第一次翻譯 → 再翻一次（熱路徑）。文字從 SUMI_SPIKE_APPLE_TEXT_FILE 讀；方向 SUMI_SPIKE_APPLE_PAIR
-///   （預設 `en>zh-Hant`）；log 用 SUMI_SPIKE_APPLE_LABEL（例如 `#9`）當段號。
+///   （預設 `en>zh-Hant`）；log 用 SUMI_SPIKE_APPLE_LABEL（例如 `#9`）當段號；
+///   SUMI_SPIKE_APPLE_ROUNDS 輪數（預設 1，每輪 low、high 各一次）。等待上限 10 秒，逾時記 timeout=true。
 pub fn selftest_if_requested() {
     let Some(mode) = std::env::var("SUMI_SPIKE_APPLE_SELFTEST").ok() else {
         return;
@@ -271,9 +272,12 @@ pub fn selftest_if_requested() {
             let pair = std::env::var("SUMI_SPIKE_APPLE_PAIR").unwrap_or_else(|_| "en>zh-Hant".into());
             let (src, tgt) = pair.split_once('>').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or(("en".into(), "zh-Hant".into()));
             let label = std::env::var("SUMI_SPIKE_APPLE_LABEL").unwrap_or_else(|_| "fixed".into());
+            // 每輪 = lowLatency、highFidelity 各一次（各自先閒置 IDLE_SECS）。
+            let rounds: u32 = std::env::var("SUMI_SPIKE_APPLE_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
             std::thread::spawn(move || {
-                log::info!("spike_apple idle: start label={label} idle_secs={idle} strategy_supported={}", strategy_supported());
-                for (name, v) in [("low", 1), ("high", 2)] {
+                log::info!("spike_apple idle: start label={label} idle_secs={idle} rounds={rounds} strategy_supported={}", strategy_supported());
+                for (round, (name, v)) in (1..=rounds).flat_map(|r| [(r, ("low", 1)), (r, ("high", 2))]) {
+                    log::info!("spike_apple idle: round={round} mode={name}");
                     let (pid0, cpu0) = translationd_cpu();
                     log::info!("spike_apple idle: mode={name} idle_begin translationd_pid={pid0:?} cpu={cpu0:?}");
                     std::thread::sleep(std::time::Duration::from_secs(idle));

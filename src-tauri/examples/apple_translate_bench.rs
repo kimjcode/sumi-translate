@@ -204,6 +204,14 @@ fn real_main() {
                 }
             }
         }
+        // 驗證 translate_blocking_timeout 的逾時路徑：故意給 1ms 上限，應回 Timeout 且不卡住；
+        // 之後等 3 秒，確認晚到的回呼不會讓行程崩潰。
+        Some("timeout-check") => {
+            let r = apple::translate_blocking_timeout("en", "zh-Hant", "timeout check", std::time::Duration::from_millis(1));
+            println!("1ms limit -> {:?}", r.as_ref().map(|_| "ok"));
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            println!("late callback survived");
+        }
         Some("latency") => latency(&load(&a[2]), &a[3]),
         Some("blind") => blind(&load(&a[2]), &a[3]),
         _ => eprintln!("usage: status | show <samples> | latency <samples> <out> | blind <samples> <out>"),
