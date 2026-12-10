@@ -14,10 +14,10 @@
 |---|---|---|---|
 | A | 預設引擎：26.4 以上預設 Apple，以下維持 Google／DeepL | 照建議 | D1、CLAUDE.md「技術選型」第 14、16 行 |
 | B | 新增 Swift 原始碼（build.rs 用 `xcrun swiftc` 編成 static lib，weak link Translation.framework），不加 Swift 套件 | 沿用 spike 做法 | CLAUDE.md「技術選型」（不用純 Swift → 允許 Swift 橋接） |
-| C | 來源語言改在本機判斷，不再靠 MT 回傳的 `detected_source` | 漢字數 vs 英文詞數規則（20 段先驗證） | D6 |
+| C | 來源語言改在本機判斷，不再靠 MT 回傳的 `detected_source` | 「語法骨架」規則（20 段樣本和 20 個邊界測例都 0 錯；另外兩種規則在邊界測例錯 4–5 個，見 spike 報告 Q1）。正式採用前要再用 Kim 提供的獨立測例驗一次 | D6 |
 | D | App 最低系統版本 10.13 → 12.0（Swift Concurrency runtime） | 照建議 | `tauri.conf.json`、README |
 | E | Glance 用哪個模式（lowLatency／highFidelity） | **等盲評**：品質差不多就選 lowLatency | 新決策 |
-| F | 繁中後處理：沿用 Hans-Hant，或改用詞彙層級（OpenCC，屬於新依賴） | 先用 Hans-Hant 加上「易誤轉字」保護（見 T5），不加依賴 | 新決策 |
+| F | 繁中後處理：全量 Hans-Hant、只轉 Big5 常用字以外的字，或詞彙層級（OpenCC，屬於新依賴） | **只轉 Big5 常用字以外的字**：全量做法會把 44 個常用字改錯（沉→沈、采→採、干→乾），這個做法不會轉錯；代價是「后台」這類常用字裡的簡體字形修不到（見 spike 報告 Q4） | 新決策 |
 | G | 「送出前過濾機密」在本機引擎也照樣套用 | 照樣套用，行為一致、紅線不分引擎 | 不變 |
 
 ---
@@ -30,9 +30,9 @@
 |---|---|---|---|
 | T1 | **Swift 橋接**：搬移 `AppleTranslation.swift` 和 build.rs 的 SDK 偵測與編譯條件；session 依語言對快取重用；**所有等待都要有逾時** | `src-tauri/swift/`、`build.rs` | 中 |
 | T2 | **Rust provider**：新增 `providers/apple.rs`，實作和 MT 相同的介面；把錯誤對應成 `ProviderError`（NotInstalled、Unsupported、Timeout），使用者訊息用繁中、講清楚「怎麼了、怎麼解」 | `providers/mod.rs`、`apple.rs` | 中 |
-| T3 | **語言判斷**：新增純函式 `detect_direction(text)`，用漢字數和英文詞數決定方向；router 的配對模式改成「先判斷、只翻一次」（順便解掉現在中文來源要呼叫兩次 API 的問題） | `router.rs` | 中 |
+| T3 | **語言判斷**：新增純函式 `detect_direction(text)`，用「語法骨架」規則決定方向（`spike/apple-translation/dir_rules.py` 是參考實作）；router 的配對模式改成「先判斷、只翻一次」（順便解掉現在中文來源要呼叫兩次 API 的問題） | `router.rs` | 中 |
 | T4 | **Router／pipeline**：Apple 可用時不需要 key；不可用時退回 MT（有 key）或給出明確訊息；快取 key 納入引擎 | `router.rs`、`pipeline.rs` | 中 |
-| T5 | **繁中後處理**：Hans-Hant 加上保護清單（例如 干、後台、發佈 這類一簡對多繁的字先保留原字），用單元測試鎖住 | Swift 或 Rust 端純函式 | 小 |
+| T5 | **繁中後處理**：逐字判斷，Big5 常用字（A440–C67E）保留原字，其他字才套 Hans-Hant；44 個歧義字和「超时→超時」都要寫成單元測試 | Swift 端純函式 | 小 |
 | T6 | **語言包**：用 `LanguageAvailability` 偵測。Glance 遇到 NotInstalled **不跳任何 UI**，只顯示訊息並退回 MT；下載只在引導頁和設定頁進行，做法是開一個自己的 NSPanel 掛 `.translationTask`，呼叫 `prepareTranslation()`（Mimi 的做法，MIT） | `swift/`、`SettingsView.tsx` | 中 |
 | T7 | **引擎選擇與引導**：設定頁加「翻譯引擎：Apple（免 key、本機）／Google／DeepL」；第一次啟動的引導改成：權限 → 偵測 Apple 是否可用 → 必要時下載語言包 → 當場試翻一次 | `SettingsView.tsx`、`settings.rs` | 中 |
 | T8 | **文件**：decisions.md 新條目、CLAUDE.md 修改、README 中英文版（「26.4 以上免 key、本機翻譯」）、PRD | `docs/` | 小 |
@@ -62,7 +62,7 @@
 
 **自動（`cargo test --lib`、`npm test`）**
 - 方向判斷：20 段樣本的期望方向（只用段號和期望值當測資，**不把樣本內容寫進 repo**），另外自擬 30 個以上的公開測例：短詞、中夾英、英夾中、日文漢字、數字和符號。
-- 繁中後處理：轉換表測例，包括保護清單（干擾、皇后、頭髮、發現、範圍、著作、只有）。
+- 繁中後處理：44 個常用歧義字不得被改；沉浸、風采、彷彿、挽回、干擾、范先生 要維持原樣；超时、确认、体验 要修成繁體。
 - Router：Apple 可用／不可用／NotInstalled／Timeout × 有 key／沒有 key 的組合，退路都要正確。
 - 錯誤訊息：使用者看到的文字不含原始錯誤字串。
 
