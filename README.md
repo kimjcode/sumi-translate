@@ -1,110 +1,114 @@
 # Sumi
 
-> 複製任何文字 → 立刻看懂 → 想深入就展開細修。
-> 專為 macOS 開發，不打斷工作流的雙語工作台。
+English | [繁體中文](README.zh-Hant.md)
 
-**Sumi** 是一個常駐在 macOS 選單列的翻譯工具。在任何 App 反白文字、快速按兩下 `⌘C`，譯文浮窗就出現在游標旁邊——**不搶你的焦點、不打斷你正在打的字**。瞄一眼就懂的時候它快閃即關；需要逐字查詞、改原文重翻的時候，一鍵展開成可編輯的雙語工作台。
+> Copy any text → understand it instantly → expand to refine it when you need to.
+> A bilingual workbench built for macOS that never breaks your flow.
 
-平常它是隱形的：沒有 Dock 圖示、不進 `⌘Tab`，只在右上角選單列留一枚墨色小印。
+**Sumi** is a translation tool that lives in your macOS menu bar. Select text in any app and quickly press `⌘C` twice: a translation appears next to your cursor, **without stealing focus or interrupting what you're typing**. When a glance is enough, it fades away on its own. When you need to look up words or edit the source and retranslate, one keystroke expands it into an editable bilingual workbench.
 
-![Sumi Glance 演示：雙擊 ⌘C，譯文浮窗淡入](docs/images/Sumi_Glance_demo.gif)
+Most of the time it's invisible: no Dock icon, not in `⌘Tab`, just a small ink seal in the menu bar.
 
----
+> **Language note:** Sumi's interface is currently in **Traditional Chinese** only. Translation works between any languages your translation engine supports, but the built-in offline dictionary is **English → Traditional Chinese**.
 
-每天看英文、日文，你的日常是不是這樣？
-
-- 讀個 Log、刷個技術文件、看個 Jira，遇到不懂的詞，每次都要 ⌘C、切換到瀏覽器、貼進 Google 翻譯、看完再切回原本的 App。一天重複幾十次，專注力早就被切碎了。
-- 市面上的翻譯外掛很多（Easydict、Pot…），但通常「看完就沒了」。如果你要把客戶的破英文改對、或者要把自己的中文寫法調成道地的英文 Email，那些唯讀的彈窗根本不夠用。
-
-Sumi 就是為了解決這個硬傷而生的。
+![Sumi Glance demo: double-press ⌘C and the translation fades in](docs/images/Sumi_Glance_demo.gif)
 
 ---
 
-## 主要功能
+If you read English or Japanese every day, does this sound familiar?
 
-### 1. Glance（速查模式）—— 瞄一眼就懂，快閃即關
+- You're reading a log, a tech doc or a Jira ticket and hit a word you don't know. ⌘C, switch to the browser, paste into a translator, read, switch back. Dozens of times a day, and your focus is in pieces.
+- There are plenty of translation popups (Easydict, Pot…), but they're read-only: once you've read it, it's gone. If you need to fix a client's broken English, or turn your own draft into natural English for an email, a read-only popup isn't enough.
 
-- 雙擊 ⌘C 即時觸發：第一次 ⌘C 照常複製，300ms 內按第二次才叫出浮窗，絕不跟正常複製打架。
-- 不打斷手頭工作：浮窗是 macOS 的 non-activating panel，它浮現時，你的游標依然在原本的編輯器裡，你可以一邊看著譯文，一邊繼續打你的 Code 或 Email。
-- 極速淡出：按 Esc、點浮窗外面、或者放著不管 6 秒，它就會自己優雅地淡出。
-
-### 2. Workbench（工作台模式）—— 邊讀邊改的雙語校對桌
-
-- 在 Glance 浮窗按 ⌘↩（或點展開），就會拉開成雙欄工作台。
-- 會自動重翻的原文框：原文是可以編輯的！你改動原文，停頓 400ms 就會自動幫你重翻。非常適合用來反覆微調你想寫的英文 Email 或 PR 敘述。
-- 點字查字典：點擊譯文或原文裡的任何英文單字，立刻跳出本地字典卡。
-- 空白畫布：如果沒有複製任何東西，直接雙擊 ⌘C，會直接開一個乾淨的 Workbench 讓你當成臨時的翻譯沙盒。
-
-### 那些為工程師與重度使用者設計的小細節
-
-- 智慧語言配對，免手動切換
-  設定好「我的語言 ⇄ 對照語言」（例如 繁中 ⇄ English），Sumi 會自己偵測來源判定翻譯方向。讀英文直接出繁中；寫中文直接變英文，再也不用去點那個反轉按鈕。
-- 全本地、零外送的英漢字典（ECDICT）
-  點字查詢使用的是打包在本機的 SQLite 字典，支援詞形還原（wakes、woke 都查得到 wake），全程離線、秒回、絕不外流隱私。只有字典真的查不到的字，才會標示「AI 推測」並走 Gemini 補位。
-- 日式水墨美學
-  墨色字、紙白底、一枚朱印。Loading 的時候不是無聊的藍色轉圈圈，而是一筆朱色的筆鋒揮毫。
-
-![Sumi Workbench 演示：可編輯原文、即時重翻、點字查字典](docs/images/Sumi_Workbench_demo.gif)
+Sumi is built to fix exactly that.
 
 ---
 
-## 技術選型
+## Features
 
-- **框架**：[Tauri](https://tauri.app/)（Rust 後端 + React 前端）。比 Electron 應用輕量許多，適合常駐。
-- **平台**：macOS only，不做跨平台抽象層。
-- **翻譯引擎**：快翻走 MT（Google Cloud Translation / DeepL）；深度理解與 AI 字義走 Gemini。
-- **字典**：[ECDICT](https://github.com/skywind3000/ECDICT) 英漢資料，離線打包成 SQLite。
+### 1. Glance: understand at a glance, then it's gone
 
-更完整的「做什麼／為什麼」見 [docs/PRD.md](docs/PRD.md)，已拍板的技術決策見 [docs/decisions.md](docs/decisions.md)。
+- **Double-press ⌘C:** the first ⌘C copies as usual; only a second press within 300 ms opens the popup, so it never fights with normal copying.
+- **Doesn't interrupt you:** the popup is a macOS non-activating panel. Your cursor stays in your editor, so you can keep typing code or an email while reading the translation.
+- **Fades out fast:** press Esc, click outside, or leave it for 6 seconds and it fades away.
+
+### 2. Workbench: a bilingual desk for reading and editing
+
+- In Glance, press ⌘↩ (or click expand) to open a two-column workbench.
+- **The source is editable and retranslates itself:** change the source text and Sumi retranslates after a 400 ms pause. Great for polishing an English email or PR description.
+- **Click a word for the dictionary:** click any English word in the source or translation to see a local dictionary card.
+- **Blank canvas:** double-press ⌘C without copying anything new and you get an empty Workbench to use as a translation sandbox.
+
+### Details for engineers and heavy users
+
+- **Smart language pairing, no manual switching.**
+  Set "my language ⇄ other language" (for example Traditional Chinese ⇄ English) and Sumi detects the source and picks the direction. Read English, get Chinese; write Chinese, get English.
+- **Fully local, offline English–Chinese dictionary (ECDICT).**
+  Word lookups use a SQLite dictionary bundled with the app, with lemmatization (wakes and woke both find wake). Offline, instant, nothing leaves your Mac. Only words the dictionary doesn't have fall back to Gemini, clearly marked as an AI guess.
+- **Japanese ink aesthetic.**
+  Ink-black text, paper-white background, one vermilion seal. Instead of a blue spinner, loading is a single vermilion brushstroke.
+
+![Sumi Workbench demo: editable source, live retranslation, click-to-look-up dictionary](docs/images/Sumi_Workbench_demo.gif)
 
 ---
 
-## 安裝
+## Tech stack
 
-> 需要 **Apple 晶片（M 系列）的 Mac**。Intel Mac 請改用下方「從原始碼編譯」。
+- **Framework:** [Tauri](https://tauri.app/) (Rust backend + React frontend). Much lighter than Electron, which suits an always-running app.
+- **Platform:** macOS only, no cross-platform layer.
+- **Translation engines:** quick translation via MT (Google Cloud Translation / DeepL); deeper understanding and AI definitions via Gemini.
+- **Dictionary:** [ECDICT](https://github.com/skywind3000/ECDICT) English–Chinese data, bundled offline as SQLite.
 
-1. 到 [Releases](https://github.com/kimjcode/sumi-translate/releases) 下載最新的 `Sumi-<版本>-arm64.dmg` 與同名的 `.sha256` 檔。
-2. **先驗證下載檔**（在存放下載檔的資料夾執行）：
+The full what and why is in [docs/PRD.md](docs/PRD.md) and settled technical decisions are in [docs/decisions.md](docs/decisions.md) (both in Chinese).
+
+---
+
+## Install
+
+> Requires a **Mac with Apple silicon (M series)**. On an Intel Mac, use [Build from source](#build-from-source).
+
+1. Download the latest `Sumi-<version>-arm64.dmg` and the matching `.sha256` file from [Releases](https://github.com/kimjcode/sumi-translate/releases).
+2. **Check the download** (in the folder where you saved it):
 
    ```bash
    shasum -a 256 -c Sumi-*-arm64.dmg.sha256
    gh attestation verify Sumi-*-arm64.dmg --repo kimjcode/sumi-translate
    ```
 
-   第一行應顯示 `OK`：檔案完整、沒有損壞。第二行需要 [GitHub CLI](https://cli.github.com)，它證明這個檔案是本 repo 的 GitHub Actions 從公開原始碼打包的，不是有人手動上傳的；應顯示 `✓ Verification succeeded!`。這是比較強的檢查。
-3. 打開 dmg，把 `Sumi.app` 拖進「應用程式」資料夾。
-4. 打開 Sumi。第一次 macOS 會跳出「**未打開「Sumi.app」**」，說 Apple 無法驗證它是否為惡意軟體，因為 Sumi **沒有經過 Apple 公證**。按「**完成**」。
-5. 到 **系統設定 → 隱私權與安全性**（較新的 macOS 叫「**裝置控制和資料取用**」），往下捲到「**已阻擋「Sumi.app」以保護你的 Mac。**」那一行，按旁邊的「**強制打開**」。
-6. 最後會再問一次「**要打開「Sumi.app」嗎？**」，按「**強制打開**」，需要時輸入密碼。只需要做一次。
-7. 依「首次設定」授權輔助使用。
+   The first line should print `OK`: the file arrived intact. The second needs the [GitHub CLI](https://cli.github.com). It proves the file was built by this repository's GitHub Actions from its public source, not uploaded by hand. It should show `✓ Verification succeeded!`. This is the stronger check.
+3. Open the dmg and drag `Sumi.app` into the Applications folder.
+4. Open Sumi. The first time, macOS says **"Sumi.app" Not Opened**: Apple could not verify it is free of malware, because Sumi **isn't notarized by Apple**. Click **Done**.
+5. Open **System Settings → Privacy & Security** (newer macOS versions may name this pane differently), scroll down to **"Sumi.app" was blocked to protect your Mac**, and click **Open Anyway** next to it.
+6. A last dialog asks **Open "Sumi.app"?**: click **Open Anyway** again, and enter your password if asked. You only need to do this once.
+7. Grant Accessibility access as described in [First-time setup](#first-time-setup).
 
-> **為什麼沒有公證？** 公證需要付費的 Apple Developer 會員。目前改用公開打包＋校驗碼＋來源證明，讓你自己能驗證（步驟 2），理由見 [docs/decisions.md](docs/decisions.md) D13。**請不要為了開啟 Sumi 而關閉 Gatekeeper。**
+> **Why isn't it notarized?** Notarization needs a paid Apple Developer membership. Instead, every release is built in the open by GitHub Actions, with a checksum and build provenance you can check yourself (step 2). **Please don't turn off Gatekeeper to open Sumi.**
 
-> **更新到新版後**，先前的「輔助使用」授權會失效，需要整條移除再重新授權（見「首次設定」）。這是未公證版本的已知代價，之後接上正式簽章就會消失。
+> **After updating to a new version**, the previous Accessibility permission stops working and you need to remove Sumi from the list and grant it again (see [First-time setup](#first-time-setup)). This is a known cost of an un-notarized app and will go away once releases are properly signed.
 
-## 從原始碼編譯
+## Build from source
 
-### 前置需求
+### Requirements
 
 - **macOS**
-- **Rust**（stable）：`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`（見 [rustup.rs](https://rustup.rs/)）
-- **Node.js 18+ 與 npm**：用 [Homebrew](https://brew.sh/) `brew install node`，或 [nvm](https://github.com/nvm-sh/nvm) 裝 18 以上版本
-- **Xcode Command Line Tools**：`xcode-select --install`
-- **Python 3 + OpenCC**（**只用於建置字典**，不是 App 執行期依賴）：macOS 內建 Python 3，或 `brew install python`；再 `pip3 install opencc`
+- **Rust** (stable): `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh` (see [rustup.rs](https://rustup.rs/))
+- **Node.js 18+ and npm**: `brew install node` with [Homebrew](https://brew.sh/), or [nvm](https://github.com/nvm-sh/nvm)
+- **Xcode Command Line Tools**: `xcode-select --install`
+- **Python 3 + OpenCC** (**only for building the dictionary**, not needed at runtime): the built-in Python 3 or `brew install python`, then `pip3 install opencc`
 
-### 編譯與啟動
+### Build and run
 
 ```bash
 git clone https://github.com/kimjcode/sumi-translate.git
 cd sumi-translate
 npm install
-npm run build:dict     # ★ 首次必跑！產生 Workbench 英漢字典
-npm run tauri dev      # 開發模式啟動
+npm run build:dict     # ★ Required the first time: builds the Workbench dictionary
+npm run tauri dev      # Run in development mode
 ```
 
-> **`npm run build:dict` 第一次一定要跑。** 它會下載 ECDICT、用 OpenCC 簡轉繁，產生 `src-tauri/resources/ecdict.sqlite`（約 1 分鐘，產物不進 git）。**沒跑過的話 Workbench 點字字典會整段查無**（只能退回 Gemini 補充）。換 ECDICT 版本只改 `scripts/build-dict.py` 頂部的 pin。
+> **You must run `npm run build:dict` the first time.** It downloads ECDICT, converts it to Traditional Chinese with OpenCC and writes `src-tauri/resources/ecdict.sqlite` (about a minute; the output is not in git). **Without it, dictionary lookups in the Workbench find nothing** (only the Gemini fallback works). To change the ECDICT version, edit the pin at the top of `scripts/build-dict.py`.
 
-打包成 `.app`：
+Build the `.app`:
 
 ```bash
 npm run tauri build
@@ -112,77 +116,78 @@ npm run tauri build
 
 ---
 
-## 首次設定
+## First-time setup
 
-首次啟動會自動跳出設定視窗引導你完成。之後 Sumi 平常隱形，需要時從選單列的墨印 →「設定…」再打開。
+On first launch a settings window walks you through setup. After that Sumi stays hidden; open it again from the ink seal in the menu bar → 設定… (Settings…).
 
-### 1. 授予「輔助使用」權限
+### 1. Grant Accessibility access
 
-Sumi 靠雙擊 `⌘C` 觸發，這需要 macOS 的**輔助使用（Accessibility）**權限。點設定裡的「啟用權限」按鈕，在跳出的系統視窗授權即可，授權後自動開始運作、不需重啟（若 10 秒內沒反應，重啟一次）。
+Sumi is triggered by double-pressing `⌘C`, which needs macOS **Accessibility** permission. Click 啟用權限 (Enable permission) in settings and approve it in the system dialog. Sumi starts working right away without a restart (if nothing happens within 10 seconds, restart it once).
 
-> Sumi 只偵測觸發鍵，**不記錄你打的任何內容**。
+> Sumi only detects the trigger key and **never records anything you type**.
 
-> **權限授權後失效？**（未簽章版的已知狀況）
-> 目前提供的是未經 Apple 簽章的版本，每次更新版本或重新打包後，先前的「輔助使用」授權會失效（清單顯示開著、卻沒作用）。解法：到「輔助使用」清單把 **Sumi 整條移除（−），再重新授權**（只切換開關沒用）。設定頁有「重新檢查」鈕協助你確認。
-> 為什麼暫不簽章：見 [docs/decisions.md](docs/decisions.md)。
+> **Permission stopped working?** (a known issue with unsigned builds)
+> Releases aren't signed with an Apple Developer ID, so after every update or rebuild the previous Accessibility permission stops working (the list shows it on, but it has no effect). Fix: in the Accessibility list, **remove Sumi (−) and grant it again** (just toggling the switch doesn't help). The 重新檢查 (Check again) button in settings helps you confirm.
 
-### 2. 貼上 API key
+### 2. Add an API key
 
-到「設定 → 翻譯引擎」，貼上 **Google Cloud Translation** 的 API key（或改用 DeepL）。進階的 AI 字義功能可另外貼 **Gemini** key（只在字典查無某字時用；字典本身免 key、離線運作）。
+In 設定 → 翻譯引擎 (Settings → Translation engine), paste a **Google Cloud Translation** API key (or use DeepL). For AI definitions you can also add a **Gemini** key (used only when the dictionary doesn't have a word; the dictionary itself needs no key and works offline).
 
-> **還沒有 key？** 申請步驟、費用與安全設定見 [docs/setup-google-api.md](docs/setup-google-api.md)。
-> key 只存於 macOS Keychain，不寫進任何檔案。
+> **No key yet?** Steps, pricing and security settings are in [docs/setup-google-api.md](docs/setup-google-api.md) (in Chinese).
+> Keys are stored only in the macOS Keychain, never written to any file.
 
-### 3. 選擇語言
+### 3. Choose languages
 
-預設是「語言配對 繁中 ⇄ English」（自動判斷翻譯方向）。可改對照語言，或切換成「固定目標語言」。
-
----
-
-## 給開發者：從原始碼執行時的注意事項
-
-> 以下只在你**自己 build／用 `npm run tauri dev` 跑**時相關；直接使用打包好的 App 可略過。
-
-- **輔助使用權限**要授予給「啟動指令的那個 App」——dev 模式下通常是你的終端機（Terminal／iTerm／VS Code），不是 Sumi 本身。
-- **每次啟動後第一次翻譯，可能跳一兩次 Keychain 密碼框**：因為 `tauri dev` 的 binary 未簽章、每次重編都不同，Keychain 認不得它。打包成正式 App 後此提示消失。
+The default is language pairing Traditional Chinese ⇄ English (direction detected automatically). You can change the other language, or switch to a fixed target language.
 
 ---
 
-## 隱私
+## For developers: running from source
 
-Sumi 的使用者常會複製 log、內部 Jira，也可能不小心複製到密碼。每次翻譯都把這些丟給第三方 API 是真實風險，所以 Sumi 把隱私當紅線在寫程式。以下這些**已落實於程式碼**：
+> This only matters if you **build it yourself or run `npm run tauri dev`**. Skip it if you use the released app.
 
-- **API key 只存 macOS Keychain**——不回傳前端、不進 log、不進任何檔案。
-- **疑似機密內容永不送出**：密碼、API key、token、JWT、PEM/PGP 區塊等樣式會被攔下，浮窗顯示「已略過可能的機密內容」，原文不送、不進 log。
-- **任何 log 都不含剪貼簿內容**——只記字元數與耗時。打包版的 log 寫在 `~/Library/Logs/Sumi/sumi.log`（超過 1MB 時啟動清空；時間為 UTC），開發版輸出到終端機。
-- **字典查詢全本地、零外送**；只有字典查無的字才走 Gemini（需網路，且明確標示）。
-- **不永久儲存剪貼簿內容**（本地歷史為選用、預設關閉）。
-
-> 取捨透明：為了能正常翻譯 log／程式碼，**多行內容**除了 PEM/PGP 區塊外採「寧可放行」策略（若整份多行 `.env` 含密碼那行也會一起送 MT）。這是刻意的設計取捨，理由與未來收緊方式記在 [docs/decisions.md](docs/decisions.md)（D3、D11）。
-
-未來路線：支援本地模型（Ollama 等），讓敏感內容全程不出機器。
+- **Accessibility permission** must go to the app that runs the command. In dev mode that's usually your terminal (Terminal, iTerm, VS Code), not Sumi itself.
+- **The first translation after each launch may show a Keychain password prompt once or twice**: the `tauri dev` binary is unsigned and changes on every rebuild, so Keychain doesn't recognize it. The packaged app doesn't do this.
 
 ---
 
-## 開發與測試
+## Privacy
+
+Sumi's users often copy logs and internal tickets, and sometimes a password by accident. Sending all of that to a third-party API on every translation is a real risk, so Sumi treats privacy as a hard line in the code. All of this is **implemented in the code today**:
+
+- **API keys live only in the macOS Keychain**: never sent to the frontend, never logged, never written to a file.
+- **Likely secrets are never sent**: passwords, API keys, tokens, JWTs, PEM/PGP blocks and similar patterns are stopped. The popup shows 已略過可能的機密內容 (possible secret skipped); the text is not sent and not logged.
+- **Logs never contain clipboard content**, only character counts and timings. The packaged app logs to `~/Library/Logs/Sumi/sumi.log` (cleared at launch once it passes 1 MB; times in UTC); dev builds log to the terminal.
+- **Dictionary lookups are fully local**; only words the dictionary doesn't have go to Gemini (needs network, clearly marked).
+- **Clipboard content is never stored permanently** (local history is optional and off by default).
+
+> A transparent trade-off: so that logs and code translate properly, **multi-line text** other than PEM/PGP blocks is let through (a whole multi-line `.env` would be sent to MT, password line included). This is deliberate; the reasoning and how it could be tightened later are in [docs/decisions.md](docs/decisions.md) (D3, D11).
+
+Roadmap: local models (Ollama and others) so sensitive text never leaves your Mac.
+
+See [SECURITY.md](SECURITY.md) for the security model and how to report a vulnerability.
+
+---
+
+## Development and testing
 
 ```bash
-cd src-tauri && cargo test --lib   # 過濾規則、雙擊判定、provider 解析等純邏輯單元測試
+cd src-tauri && cargo test --lib   # Unit tests for pure logic: filtering rules, double-press detection, provider parsing
 ```
 
-OS 層監聽（CGEventTap）與浮窗行為依專案慣例採**手動整合測試**（全域鍵盤事件難以穩定地寫單元測試）。
+OS-level monitoring (CGEventTap) and popup behavior are tested by hand, as the project's convention (global keyboard events are hard to unit-test reliably).
 
-專案文件：
+Project docs (in Chinese):
 
-- 申請 Google API key：[docs/setup-google-api.md](docs/setup-google-api.md)
-- 產品需求 [docs/PRD.md](docs/PRD.md) · UI 規格 [docs/ui-spec.md](docs/ui-spec.md)
-- 設計決策 [docs/decisions.md](docs/decisions.md) · 缺陷清單 [docs/issues.md](docs/issues.md) · 點子池 [docs/backlog.md](docs/backlog.md)
-- Spike 報告：[docs/spike-01.md](docs/spike-01.md)（觸發／權限／剪貼簿）· [docs/spike-system-dictionary.md](docs/spike-system-dictionary.md)（為何改用 ECDICT 而非系統辭典）
+- Getting a Google API key: [docs/setup-google-api.md](docs/setup-google-api.md)
+- Product requirements [docs/PRD.md](docs/PRD.md) · UI spec [docs/ui-spec.md](docs/ui-spec.md)
+- Design decisions [docs/decisions.md](docs/decisions.md) · Known issues [docs/issues.md](docs/issues.md) · Ideas [docs/backlog.md](docs/backlog.md)
+- Spike reports: [docs/spike-01.md](docs/spike-01.md) (trigger, permissions, clipboard) · [docs/spike-system-dictionary.md](docs/spike-system-dictionary.md) (why ECDICT instead of the system dictionary)
 
 ---
 
 ## License
 
-[MIT](LICENSE)。
+[MIT](LICENSE).
 
-字典資料來自 [ECDICT](https://github.com/skywind3000/ECDICT)：Sumi 在建置時（`npm run build:dict`）下載 ECDICT 並轉為本地 SQLite，**字典資料不隨原始碼散布**（產物已列入 `.gitignore`）；Releases 的 App 內含轉好的字典，並附上 ECDICT 的授權聲明（`Sumi.app/Contents/Resources/resources/ECDICT-LICENSE.txt`）。ECDICT 採 MIT 授權（Copyright 2025 Linwei），可自由使用。
+Dictionary data comes from [ECDICT](https://github.com/skywind3000/ECDICT). Sumi downloads ECDICT at build time (`npm run build:dict`) and converts it to a local SQLite file; **the dictionary data is not distributed with the source code** (the output is in `.gitignore`). The app on Releases includes the converted dictionary along with ECDICT's license notice (`Sumi.app/Contents/Resources/resources/ECDICT-LICENSE.txt`). ECDICT is MIT licensed (Copyright 2025 Linwei).

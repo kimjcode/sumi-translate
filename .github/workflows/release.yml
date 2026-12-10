@@ -133,7 +133,7 @@ jobs:
 
           這個版本沒有經過 Apple 公證，第一次開啟時 macOS 會擋下來；
           每次更新後也需要重新授權「輔助使用」。
-          安全的開啟方式見 [安裝](https://github.com/${GITHUB_REPOSITORY}#安裝)。
+          安全的開啟方式見 [安裝](https://github.com/${GITHUB_REPOSITORY}/blob/master/README.zh-Hant.md#安裝)（[English](https://github.com/${GITHUB_REPOSITORY}#install)）。
 
           字典資料來自 [ECDICT](https://github.com/skywind3000/ECDICT)（MIT 授權）。
           EOF
