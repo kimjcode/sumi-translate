@@ -62,6 +62,8 @@ pub enum AppleError {
     NotInstalled,
     Unsupported(String),
     OsTooOld,
+    /// 量測用等待逾時（只有 translate_blocking_timeout 會回）。
+    Timeout,
     Other(String),
 }
 
@@ -88,11 +90,39 @@ extern "C" fn on_done(ctx: *mut c_void, code: i32, msg: *const c_char) {
 
 /// 阻塞直到 Apple 回傳。session 依語言對快取在 Swift 端（第二次起是熱路徑）。
 pub fn translate_blocking(src: &str, tgt: &str, text: &str) -> Result<String, AppleError> {
+    translate_wait(src, tgt, text, None)
+}
+
+/// 同 translate_blocking，但最多等 `limit`。逾時回 `AppleError::Timeout`，不會卡住呼叫端。
+/// 翻譯本身的呼叫方式完全相同，只差在等待有上限（量測用）。逾時後 Swift 端若晚到回呼，
+/// on_done 仍會釋放 ctx 的 Sender，送出失敗被忽略，不會 use-after-free。
+pub fn translate_blocking_timeout(
+    src: &str,
+    tgt: &str,
+    text: &str,
+    limit: std::time::Duration,
+) -> Result<String, AppleError> {
+    translate_wait(src, tgt, text, Some(limit))
+}
+
+fn translate_wait(
+    src: &str,
+    tgt: &str,
+    text: &str,
+    limit: Option<std::time::Duration>,
+) -> Result<String, AppleError> {
     let (s, t, x) = (cstr(src), cstr(tgt), cstr(text));
     let (tx, rx) = mpsc::channel::<(i32, String)>();
     let ctx = Box::into_raw(Box::new(tx)) as *mut c_void;
     unsafe { sumi_apple_translate(s.as_ptr(), t.as_ptr(), x.as_ptr(), ctx, on_done) };
-    let (code, msg) = rx.recv().map_err(|e| AppleError::Other(e.to_string()))?;
+    let (code, msg) = match limit {
+        None => rx.recv().map_err(|e| AppleError::Other(e.to_string()))?,
+        Some(d) => match rx.recv_timeout(d) {
+            Ok(v) => v,
+            Err(mpsc::RecvTimeoutError::Timeout) => return Err(AppleError::Timeout),
+            Err(e) => return Err(AppleError::Other(e.to_string())),
+        },
+    };
     match code {
         0 => Ok(msg),
         1 => Err(AppleError::NotInstalled),
@@ -196,10 +226,16 @@ fn translationd_cpu() -> (Option<String>, Option<String>) {
 }
 
 /// 翻一次並回傳 (ok, ms)；不回傳、不 log 文字內容。
-fn translate_ms(src: &str, tgt: &str, text: &str) -> (bool, u128) {
+/// 閒置重測用的等待上限：翻譯服務閒置後第一次可能收下請求卻永遠不回，卡住本身就是要記錄的結果。
+const IDLE_WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// 翻一次並回傳 (ok, timeout, ms)，最多等 IDLE_WAIT_LIMIT。逾時 ms 記為上限值。
+fn translate_ms(src: &str, tgt: &str, text: &str) -> (bool, bool, u128) {
     let t = std::time::Instant::now();
-    let ok = translate_blocking(src, tgt, text).is_ok();
-    (ok, t.elapsed().as_millis())
+    match translate_blocking_timeout(src, tgt, text, IDLE_WAIT_LIMIT) {
+        Err(AppleError::Timeout) => (false, true, IDLE_WAIT_LIMIT.as_millis()),
+        r => (r.is_ok(), false, t.elapsed().as_millis()),
+    }
 }
 
 /// Spike 自我測試（App 行程內，NSApp 事件迴圈在跑）。只 log 段號／模式／毫秒／記憶體／PID／CPU 時間，
@@ -245,10 +281,10 @@ pub fn selftest_if_requested() {
                     let woken = pid0 != pid1 || cpu0 != cpu1;
                     log::info!("spike_apple idle: mode={name} idle_end translationd_pid={pid1:?} cpu={cpu1:?} woken_during_idle={woken}");
                     set_strategy(v);
-                    let (ok1, ms1) = translate_ms(&src, &tgt, &text);
-                    log::info!("spike_apple idle: label={label} mode={name} phase=idle_first ok={ok1} ms={ms1}");
-                    let (ok2, ms2) = translate_ms(&src, &tgt, &text);
-                    log::info!("spike_apple idle: label={label} mode={name} phase=warm ok={ok2} ms={ms2}");
+                    let (ok1, to1, ms1) = translate_ms(&src, &tgt, &text);
+                    log::info!("spike_apple idle: label={label} mode={name} phase=idle_first ok={ok1} timeout={to1} ms={ms1}");
+                    let (ok2, to2, ms2) = translate_ms(&src, &tgt, &text);
+                    log::info!("spike_apple idle: label={label} mode={name} phase=warm ok={ok2} timeout={to2} ms={ms2}");
                 }
                 log::info!("spike_apple idle: done");
             });
