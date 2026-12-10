@@ -1,0 +1,178 @@
+@meta
+Sumi spike：Apple Translation 長文樣本（公開內容，可進 git）。
+- en-*：本 spike 自擬的技術文件（虛構的 ingestion 服務 runbook），無外部來源。較長段包含較短段的部分段落。
+- zh-*：摘自本 repo 的 docs/PRD.md（同為本專案授權），去掉表格、程式碼區塊、分隔線與粗體標記。
+  zh-300 = §9；zh-1000 = §1–§3；zh-2000 = §4–§6。
+格式：段與段之間以單獨一行 --- 分隔；每段第一行是 @方向 @標籤。段內空行代表段落。
+---
+@en>zh-Hant @en-500
+Known issue: after a registry upgrade, the first few minutes may show a spike in schema mismatches while caches refresh. The spike resolves on its own and does not require a rollback. If it lasts longer than ten minutes, clear the schema cache from the admin page and watch the traffic view for another five minutes.
+
+Known issue: the latency chart in the storage view averages across all regions, which can hide a problem in a single small region. When an alert fires but the chart looks normal, switch the chart to per-region mode before deciding that the alert is noise.
+---
+@en>zh-Hant @en-1000
+Overview. The ingestion service receives event batches from edge collectors, validates them against the current schema, and writes them to the staging store. A separate compaction job later merges staging files into the long-term archive. This document describes how to deploy, monitor, and roll back the service.
+
+Before you deploy, confirm that the schema registry is reachable and that the target version has passed the integration suite on the staging cluster. Deployments are blocked automatically if the error budget for the current week is already exhausted, so check the dashboard first instead of retrying a failed pipeline.
+
+To deploy, open the release pipeline, select the build you want to promote, and start the canary stage. The canary receives five percent of traffic for fifteen minutes. During that window the pipeline compares latency, error rate, and dropped batches against the previous version. If any metric regresses by more than the configured threshold, the canary is stopped and traffic returns to the old version without manual action.
+---
+@en>zh-Hant @en-2000
+Overview. The ingestion service receives event batches from edge collectors, validates them against the current schema, and writes them to the staging store. A separate compaction job later merges staging files into the long-term archive. This document describes how to deploy, monitor, and roll back the service.
+
+Before you deploy, confirm that the schema registry is reachable and that the target version has passed the integration suite on the staging cluster. Deployments are blocked automatically if the error budget for the current week is already exhausted, so check the dashboard first instead of retrying a failed pipeline.
+
+To deploy, open the release pipeline, select the build you want to promote, and start the canary stage. The canary receives five percent of traffic for fifteen minutes. During that window the pipeline compares latency, error rate, and dropped batches against the previous version. If any metric regresses by more than the configured threshold, the canary is stopped and traffic returns to the old version without manual action.
+
+When the canary passes, the pipeline continues to the regional rollout. Regions are updated one at a time, starting with the region that has the lowest traffic. Each region waits for its health checks to report green for ten consecutive minutes before the next one begins. A full rollout normally takes a little under two hours.
+
+If you need to roll back, do not redeploy an older build by hand. Use the rollback action in the pipeline instead, because it restores the previous configuration together with the binary. Manual redeployments have caused mismatched configuration in the past, which led to batches being rejected as invalid even though the data itself was correct.
+
+Monitoring is split into three views. The traffic view shows incoming batches per second and the share of batches that fail validation. The storage view shows write latency and the size of the staging queue. The dependency view shows the health of the schema registry, the object store, and the authentication service. Most incidents become visible in the storage view first.
+---
+@en>zh-Hant @en-4000
+Overview. The ingestion service receives event batches from edge collectors, validates them against the current schema, and writes them to the staging store. A separate compaction job later merges staging files into the long-term archive. This document describes how to deploy, monitor, and roll back the service.
+
+Before you deploy, confirm that the schema registry is reachable and that the target version has passed the integration suite on the staging cluster. Deployments are blocked automatically if the error budget for the current week is already exhausted, so check the dashboard first instead of retrying a failed pipeline.
+
+To deploy, open the release pipeline, select the build you want to promote, and start the canary stage. The canary receives five percent of traffic for fifteen minutes. During that window the pipeline compares latency, error rate, and dropped batches against the previous version. If any metric regresses by more than the configured threshold, the canary is stopped and traffic returns to the old version without manual action.
+
+When the canary passes, the pipeline continues to the regional rollout. Regions are updated one at a time, starting with the region that has the lowest traffic. Each region waits for its health checks to report green for ten consecutive minutes before the next one begins. A full rollout normally takes a little under two hours.
+
+If you need to roll back, do not redeploy an older build by hand. Use the rollback action in the pipeline instead, because it restores the previous configuration together with the binary. Manual redeployments have caused mismatched configuration in the past, which led to batches being rejected as invalid even though the data itself was correct.
+
+Monitoring is split into three views. The traffic view shows incoming batches per second and the share of batches that fail validation. The storage view shows write latency and the size of the staging queue. The dependency view shows the health of the schema registry, the object store, and the authentication service. Most incidents become visible in the storage view first.
+
+A growing staging queue usually means that the compaction job is behind, not that ingestion is broken. Check whether the compaction job is running and whether it has enough workers. If the queue keeps growing for more than thirty minutes, page the storage on-call engineer rather than restarting the ingestion service, because a restart drops in-flight batches and makes the backlog worse.
+
+Validation failures fall into two groups. Schema mismatches happen when a collector sends fields that the registry does not know yet; these are usually fixed by publishing the new schema version. Malformed payloads happen when a collector is misconfigured or out of date; these should be reported to the team that owns the collector, together with the collector identifier from the error log.
+
+Known issue: after a registry upgrade, the first few minutes may show a spike in schema mismatches while caches refresh. The spike resolves on its own and does not require a rollback. If it lasts longer than ten minutes, clear the schema cache from the admin page and watch the traffic view for another five minutes.
+
+Known issue: the latency chart in the storage view averages across all regions, which can hide a problem in a single small region. When an alert fires but the chart looks normal, switch the chart to per-region mode before deciding that the alert is noise.
+
+Access to the release pipeline is limited to members of the service team. If you are covering for someone, ask a team lead to grant temporary access instead of sharing credentials. Temporary access expires automatically after twenty-four hours, and every action taken in the pipeline is recorded in the audit log.
+
+After every incident, write a short summary in the team notes: what happened, how it was detected, what was done, and what should change. Keep the summary factual and avoid assigning blame. The goal is to make the next incident shorter, not to find someone to hold responsible.
+---
+@zh-Hant>en @zh-300
+## 9. 隱私（升級為差異化賣點）
+
+主要使用者是工程師，會複製 log、內部 Jira、可能誤複製密碼。每次翻譯都把這些丟給第三方 LLM API 是真實風險。因此隱私不只是合規，而是對工程師最有說服力的賣點。
+
+- 不永久儲存 clipboard 內容（本地歷史為選用、預設關閉）。
+- 密碼/機密偵測：疑似密碼、API key、token 的內容自動跳過、不送出。
+- 排除規則：可設定特定 App 或樣式的內容不觸發 / 不送出。
+- 引擎選擇透明化：清楚標示哪些是本地、哪些送雲端。
+- 未來路線：支援本地模型（Ollama 等），讓敏感內容全程不出機器。
+---
+@zh-Hant>en @zh-1000
+## 1. 產品定位
+
+### 1.1 一句話定義
+一個 macOS 常駐工具：複製文字後一鍵跳出翻譯，能快速一瞥，也能就地展開成可編輯的雙語工作台，逐字查字典與文法。
+
+### 1.2 產品靈魂
+> Copy anything → instantly understand it → and reshape it if you want.
+> 從「看懂」延伸到「改對」，這是與市面快查彈窗的根本差異。
+
+### 1.3 與既有開源工具的差異化
+市面成熟工具（Easydict、Pot）都是「唯讀快查」。本產品的護城河在 Workbench 模式：在浮窗內繼續編輯原文、即時重翻、逐字查字典/文法——把「翻譯彈窗」變成「邊讀邊改的雙語編輯/校對工作台」。Glance 模式負責養成每日習慣，Workbench 模式負責留存與差異化。
+
+## 2. 目標使用者
+
+主要使用者（第一階段）： 工程師（software / firmware / test engineer），需要閱讀英文技術文件、log、email，處於中英混合工作環境。
+
+次要使用者： 學生（閱讀英文資料）、商務人士（email / report 校對）。
+
+設計上的關鍵推論： 主要使用者會複製 log、Jira 內部描述、甚至誤複製到密碼——隱私風險真實存在，這同時也是對工程師最有說服力的賣點（見 §9）。
+
+## 3. 核心模型：兩種模式，一個視窗
+
+這是整份 PRD 的核心設計，所有矛盾都由此解決。
+
+### 3.1 Glance 模式（預設 · P0）
+
+### 3.2 Workbench 模式（差異化 · P1）
+
+### 3.3 為什麼這樣解掉所有矛盾
+- 監聽 vs 雙擊：採雙擊 `⌘C` 觸發、平常不監聽剪貼簿——隱私優先、克制，不做 always-on。
+- 不搶 focus vs 可編輯：拆成兩個模式，各自有清楚的 focus 行為。
+- <800ms vs LLM：Glance 走「快翻 + 串流」（§7）；LLM 的深度理解只在 Workbench 按需觸發。
+- 共用後端：兩模式共用同一條資料管線（§6），Workbench 只是多一個會 focus、可編輯的 view，因此第一天就設計進架構，總工時低於事後retrofit。
+---
+@zh-Hant>en @zh-2000
+## 4. 功能範圍
+
+### P0（V1 必做 — Glance 模式可獨立上線）
+
+4.1 觸發機制
+- 預設：雙擊 `⌘ Cmd+C`。第一次 Cmd+C 本就把文字放進剪貼簿，第二次（時間窗內）才叫出浮窗讀剪貼簿——不與正常複製衝突。
+- 可調整：雙擊判定毫秒數、觸發鍵皆為設定項。
+- 備用觸發：`⌘⇧T`（手動叫出 / 翻譯剪貼簿現有內容）。
+
+4.2 剪貼簿讀取與過濾
+- 觸發時讀取剪貼簿純文字內容。
+- 排除：圖片、空值、與上次相同的內容。
+- 密碼/機密內容偵測：疑似密碼、token、key 的內容不送出、不翻譯（見 §9）。
+
+4.3 語言判斷與目標語言
+- 自動偵測來源語言：EN / ZH / JP / KR。
+- 預設目標語言：繁體中文（台灣）。
+- 可設定固定目標語言（避免自動判斷出錯）。
+- 中英混排規則：偵測「主要語言」決定翻譯方向；若混排比例接近，依使用者設定的固定目標語言處理。
+
+4.4 翻譯引擎（快翻路徑）
+- 預設走快速 MT（Google Translate / DeepL API）取得即時首譯，搭配串流顯示，滿足 Glance 的速度需求。
+- 結果可 cache（短句、重複內容）。
+
+4.5 Glance 浮窗 UI
+- macOS non-activating floating panel，always-on-top，不搶 focus。
+- 結構：`原文 / 譯文（串流）/ [展開到 Workbench] 鈕`。
+- `Esc` 或失焦關閉。
+
+### P1（差異化 — Workbench 模式）
+
+4.6 可編輯工作台
+- 原文框可編輯；編輯後 debounce 觸發即時重翻。
+- 譯文可直接複製。
+
+4.7 逐字字典 / 文法（關鍵：字典 ≠ LLM）
+- 字典查詢（音標、詞性、中文釋義）→ 接本地 ECDICT 英漢 SQLite（離線、零外送、不編造），打包進 app；詳見 [decisions.md D7](decisions.md)。快、準、不依賴網路。
+- 字典查無時的 AI 字義 → 才交給 LLM（Gemini），按需觸發單一請求（明確標示「AI 推測」）。
+- 互動：點選單字 → 跳字典卡片（查無才 fallback 到 Gemini）。逐句文法已收斂，見 D7 與 backlog。
+
+4.8 LLM provider 抽象層
+- 可切換 provider：Gemini（預設）、OpenAI、Claude、Google MT（fallback）。
+- provider 以介面抽象，方便日後新增（含未來本地模型）。
+
+4.9 翻譯 Prompt（範例）
+
+### P2（Backlog · V2+）
+- 工程模式：log 解讀、bug report 生成、Jira issue 草稿。
+- OCR 截圖翻譯、PDF overlay。
+- 個人化：使用者字典、公司術語庫、偏好風格（formal / engineering）。
+- Smart actions：偵測意圖（translate / summarize / explain / rewrite）。
+- TTS 發音、生字匯出 Anki。
+
+## 5. 明確不做（Out of Scope · V1）
+- ❌ Windows / Linux（先 macOS only）
+- ❌ OCR / 截圖翻譯
+- ❌ Plugin system
+- ❌ 多 agent / 自動預測下一步
+- ❌ 登入系統 / team sync / 雲端帳號
+
+## 6. 技術架構（macOS 為主）
+
+### 6.1 技術選型
+- 框架：Tauri（Rust 後端 + Web 前端）。理由：沿用既有 React 能力、體積約為 Electron 的 1/10、適合常駐；且 Pot 已用 Tauri 做到同類功能，有可參考的實作。
+- 前端 UI：React。
+- macOS only，先不處理跨平台抽象。
+
+### 6.2 分層架構（Glance / Workbench 共用）
+
+### 6.3 macOS 特定技術點
+- 雙擊偵測：需全域鍵盤事件監聽（CGEventTap / rdev 等級），無法只靠 Tauri 內建 global-shortcut（它註冊的是單一組合鍵，偵測不了「雙擊」與時間窗）。
+- Glance 浮窗：使用 non-activating panel（不搶 focus、不奪走前景 App 的鍵盤焦點），對應 macOS NSPanel 的 nonactivating 行為。
+- 剪貼簿：Tauri clipboard plugin 或 Rust `arboard` crate。
+- 串流：LLM provider 的 streaming 輸出逐 token 渲染，體感「秒回」。

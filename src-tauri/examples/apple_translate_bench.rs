@@ -5,6 +5,7 @@
 //!   cargo run --release --example apple_translate_bench -- show    <samples.txt>
 //!   cargo run --release --example apple_translate_bench -- latency <samples.txt> <out_dir>
 //!   cargo run --release --example apple_translate_bench -- blind   <samples.txt> <out_dir>
+//!   cargo run --release --example apple_translate_bench -- long    <long-samples.txt> <out_dir>
 //!
 //! samples.txt：每段以單獨一行 `---` 分隔。
 //! 方向：預設以 CJK 比例判斷（>20% 視為 zh-Hant→en，否則 en→zh-Hant）；
@@ -172,6 +173,160 @@ fn blind(samples: &[Sample], out: &str) {
     eprintln!("wrote {out}/blind.md and {out}/blind-key.md");
 }
 
+struct Long {
+    label: String,
+    src: &'static str,
+    tgt: &'static str,
+    text: String,
+}
+
+/// long-samples.txt：段以單獨一行 `---` 分隔；第一段 `@meta` 是說明（略過）；
+/// 其餘每段第一行 `@en>zh-Hant @en-500` 指定方向與標籤，段內空行代表段落。
+fn load_long(path: &str) -> Vec<Long> {
+    std::fs::read_to_string(path)
+        .expect("read long samples")
+        .replace("\r\n", "\n")
+        .split("\n---\n")
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with("@meta"))
+        .map(|raw| {
+            let (first, rest) = raw.split_once('\n').expect("header line");
+            let mut it = first.split_whitespace();
+            let (src, tgt) = match it.next() {
+                Some("@en>zh-Hant") => ("en", "zh-Hant"),
+                Some("@zh-Hant>en") => ("zh-Hant", "en"),
+                other => panic!("bad direction {other:?}"),
+            };
+            let label = it.next().expect("label").trim_start_matches('@').to_string();
+            Long { label, src, tgt, text: rest.trim().to_string() }
+        })
+        .collect()
+}
+
+const LONG_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// 一次翻譯（含 Hans-Hant），60 秒上限。回傳（結果, ms）。
+fn long_once(src: &str, tgt: &str, text: &str) -> (Result<String, apple::AppleError>, f64) {
+    let t = Instant::now();
+    let r = apple::translate_blocking_timeout(src, tgt, text, LONG_LIMIT).map(|raw| apple::hans_to_hant(&raw));
+    (r, ms(t))
+}
+
+fn kind(r: &Result<String, apple::AppleError>) -> String {
+    match r {
+        Ok(_) => "ok".into(),
+        Err(apple::AppleError::Timeout) => "timeout".into(),
+        Err(e) => format!("err {e:?}"),
+    }
+}
+
+fn paras(t: &str) -> Vec<&str> {
+    t.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).collect()
+}
+
+/// 長文量測：每段 × 兩種策略，暖機 1 次 + 熱路徑 3 次；2000 字以上再做切段對照；
+/// 最後用 en-4000 重複 2、4 倍做一次長度上限探測。譯文寫到 out_dir/long/（供簡體殘留檢查）。
+/// 只在 stderr 印段號、標籤與進度，不印任何文字內容。
+fn long(samples: &[Long], out: &str) {
+    let dir = format!("{out}/long");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut md = format!(
+        "# Apple Translation 長文量測\n\n策略切換生效：{}。時間含 Hans-Hant 後處理，單次上限 60 秒。\n\n## 整段一次翻\n\n| 標籤 | 方向 | 模式 | 原文字元 | 原文段落／換行 | 暖機 ms | 熱路徑 3 次 ms | p50 | 狀態 | 譯文字元 | 比例 | 譯文段落／換行 |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n",
+        apple::strategy_supported()
+    );
+    let mut split_md = String::from("\n## 切段對照（按空行切段，依序逐段翻）\n\n| 標籤 | 模式 | 段數 | 第一段出來 ms（3 次） | 全部加總 ms（3 次） | 中位數 第一段／加總 | 整段一次翻 p50 | 狀態 | 切段譯文字元 |\n|---|---|---|---|---|---|---|---|---|\n");
+    for (name, v) in STRATEGIES {
+        apple::set_strategy(v);
+        let mode = if v == 1 { "low" } else { "high" };
+        for (i, s) in samples.iter().enumerate() {
+            eprintln!("long: #{} {} {mode} whole", i + 1, s.label);
+            let (wr, wms) = long_once(s.src, s.tgt, &s.text);
+            let mut runs = vec![];
+            let mut kinds = vec![kind(&wr)];
+            let mut last_ok: Option<String> = wr.ok();
+            for _ in 0..3 {
+                let (r, m) = long_once(s.src, s.tgt, &s.text);
+                kinds.push(kind(&r));
+                runs.push(m);
+                if let Ok(t) = r {
+                    last_ok = Some(t);
+                }
+            }
+            let p50 = pct(&runs, 50.0);
+            let n_src = s.text.chars().count();
+            let (n_out, ratio, ps) = match &last_ok {
+                Some(t) => {
+                    std::fs::write(format!("{dir}/{}-{mode}.txt", s.label), t).unwrap();
+                    let n = t.chars().count();
+                    (n.to_string(), format!("{:.2}", n as f64 / n_src as f64), format!("{}／{}", paras(t).len(), t.matches('\n').count()))
+                }
+                None => ("—".into(), "—".into(), "—".into()),
+            };
+            kinds.dedup();
+            let _ = writeln!(
+                md,
+                "| {} | {}→{} | {name} | {n_src} | {}／{} | {wms:.0} | {} | {p50:.0} | {} | {n_out} | {ratio} | {ps} |",
+                s.label, s.src, s.tgt, paras(&s.text).len(), s.text.matches('\n').count(),
+                runs.iter().map(|m| format!("{m:.0}")).collect::<Vec<_>>().join(" / "),
+                kinds.join("、")
+            );
+
+            if n_src < 1800 {
+                continue;
+            }
+            let ps_src = paras(&s.text);
+            let (mut firsts, mut totals, mut skinds) = (vec![], vec![], vec![]);
+            let mut joined = String::new();
+            for _ in 0..3 {
+                eprintln!("long: #{} {} {mode} split", i + 1, s.label);
+                let t0 = Instant::now();
+                let mut parts = vec![];
+                for (k, p) in ps_src.iter().enumerate() {
+                    let (r, _) = long_once(s.src, s.tgt, p);
+                    if k == 0 {
+                        firsts.push(ms(t0));
+                    }
+                    skinds.push(kind(&r));
+                    parts.push(r.unwrap_or_default());
+                }
+                totals.push(ms(t0));
+                joined = parts.join("\n\n");
+            }
+            std::fs::write(format!("{dir}/{}-{mode}-split.txt", s.label), &joined).unwrap();
+            skinds.sort();
+            skinds.dedup();
+            let f = |v: &[f64]| v.iter().map(|m| format!("{m:.0}")).collect::<Vec<_>>().join(" / ");
+            let _ = writeln!(
+                split_md,
+                "| {} | {name} | {} | {} | {} | {:.0}／{:.0} | {p50:.0} | {} | {} |",
+                s.label, ps_src.len(), f(&firsts), f(&totals), pct(&firsts, 50.0), pct(&totals, 50.0), skinds.join("、"), joined.chars().count()
+            );
+        }
+    }
+    md.push_str(&split_md);
+
+    // 長度上限探測：en-4000 重複 2、4 倍，各模式各 1 次。
+    if let Some(base) = samples.iter().find(|s| s.label == "en-4000") {
+        md.push_str("\n## 長度上限探測（en-4000 重複，各 1 次）\n\n| 模式 | 原文字元 | ms | 狀態 | 譯文字元 | 比例 |\n|---|---|---|---|---|---|\n");
+        for (name, v) in STRATEGIES {
+            apple::set_strategy(v);
+            for rep in [2usize, 4] {
+                eprintln!("long: probe x{rep} {name}");
+                let text = vec![base.text.as_str(); rep].join("\n\n");
+                let n_src = text.chars().count();
+                let (r, m) = long_once(base.src, base.tgt, &text);
+                let (n_out, ratio) = match &r {
+                    Ok(t) => (t.chars().count().to_string(), format!("{:.2}", t.chars().count() as f64 / n_src as f64)),
+                    Err(_) => ("—".into(), "—".into()),
+                };
+                let _ = writeln!(md, "| {name} | {n_src} | {m:.0} | {} | {n_out} | {ratio} |", kind(&r));
+            }
+        }
+    }
+    std::fs::write(format!("{out}/long.md"), md).unwrap();
+    eprintln!("wrote {out}/long.md");
+}
+
 /// Translation framework 的部分回呼會排到 main queue；Tauri App 的主執行緒本來就跑 NSApp 事件迴圈，
 /// bench 這種 CLI 必須自己讓主執行緒跑 run loop，工作放背景執行緒，否則會死鎖（實測）。
 fn main() {
@@ -214,6 +369,7 @@ fn real_main() {
         }
         Some("latency") => latency(&load(&a[2]), &a[3]),
         Some("blind") => blind(&load(&a[2]), &a[3]),
-        _ => eprintln!("usage: status | show <samples> | latency <samples> <out> | blind <samples> <out>"),
+        Some("long") => long(&load_long(&a[2]), &a[3]),
+        _ => eprintln!("usage: status | show <samples> | latency <samples> <out> | blind <samples> <out> | long <long-samples> <out>"),
     }
 }
