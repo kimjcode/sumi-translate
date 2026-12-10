@@ -106,6 +106,18 @@ macOS 15 已有 `TranslationSession` 類別，但**沒有公開的 init**，只�
    - NaturalLanguage 判錯 **1/20（#18）**，而且限定語言後信心是 1.00，**錯得很有把握**，不能靠信心門檻擋下來。
    - 這次 20 段裡的短詞都判對了；先前自擬的 `OK`→pl、`Jira 上的 ticket…`→de 不在樣本內，所以「短詞不可靠」這點在正式樣本上**沒有重現**，但短詞信心偏低（#5 只有 0.45）。
    - CJK 比例規則 20/20 正確，但 20% 這個門檻只用這 20 段驗證過，#18 是 0.29、#19 是 0.11，離門檻都不遠。
+
+   **三種本機方向規則對跑（主控，2026-12-10；純文字規則，沒有呼叫翻譯）：**
+
+   | 規則 | 20 段正式樣本 | 20 個自擬邊界測例 |
+   |---|---|---|
+   | CJK 字元比例 >20%（bench 現用） | 0 錯 | **5 錯** |
+   | 漢字數 > 英文詞數（NextAI 的做法） | 0 錯 | **4 錯** |
+   | 語法骨架：有漢字而且沒有英文功能詞（the、is、to、when、please…）→ 中文；兩者都有時，比較漢字數和英文詞數，識別字（snake_case、camelCase、URL、路徑、版本號）不算詞 | 0 錯 | **0 錯** |
+
+   - 前兩種規則都錯在「中文句子夾長英文識別字」，例如 `把 ENABLE_EXPERIMENTAL_FEATURE_FLAG 關掉`、`kubectl rollout restart deployment/api-server 之後就好了`、`https://… 打不開`、`staging 的 healthcheck 又 timeout 了`。
+   - **限制（要一起看）：** 邊界測例和第三種規則都是主控自己寫的，期望方向也是主控判斷，有**過度擬合**的風險。正式實作前，需要一組不是規則作者寫的測例（例如請 Kim 從日常工作挑 30 句）再驗一次。
+   - 重現：`python3 spike/apple-translation/dir_rules.py spike/apple-translation/private/samples.txt`（只輸出段號和對錯，不輸出樣本內容）。NaturalLanguage 那張表：`xcrun swift spike/apple-translation/nl_detect.swift spike/apple-translation/private/samples.txt`。
 3. **最低系統版本會被拉高。** 連進來的 Swift 程式碼依賴 `@rpath/libswift_Concurrency.dylib`（系統從 macOS 12 起才內建），所以 **App 實際最低版本變成 macOS 12**（現在 Info.plist 寫的是 10.13）。翻譯功能本身用 `#available(macOS 26)` 擋，Translation 是 weak link，舊系統上 App 照樣能開，只是沒有 Apple 引擎。正式採用時應把 `minimumSystemVersion` 明確設成 12.0 以上。
 4. **隱私：** Apple 文件說明翻譯都在裝置上處理。Apple 可能收集 bundle ID 和語言對的使用統計，但**不含原文或譯文**。這點和 Sumi 的紅線相容。
 
@@ -284,6 +296,30 @@ cd src-tauri && cargo run --release --example apple_translate_bench -- latency .
 - 這 28 份 Apple 原始輸出本來就沒有簡體字，Hans-Hant 一個字都沒改，所以這批樣本**也沒有轉錯字**。上面「干→乾」的風險是用自擬字串測出來的，這 20 段沒遇到。
 - 限制：先前自擬樣本出現過「超时」，表示簡體殘留確實會發生，只是這 20 段沒觸發。單看這批樣本，**還不能說明 Hans-Hant 修得對**，只能說明它沒造成傷害。
 - 檢查方式：用 OpenCC 檢查 `blind.md` 裡的 Apple 欄，以 `blind-key.md` 對應欄位。OpenCC 是字典建置原本就要的 Python 工具，不是新的 App 依賴。正式採用時，可以考慮換成詞彙層級的轉換（例如專案已經在字典建置用的 OpenCC），那會是新依賴的決策。
+
+**全字表掃描：Hans-Hant 會改錯哪些正確的繁體字（主控，2026-12-10）**
+
+方法：把 Big5（cp950）能編碼的 13,068 個 CJK 字逐字丟進 Hans-Hant（Foundation，macOS 27.2.1），列出被改掉的字。重現：`spike/apple-translation/hanshant_scan.swift`（輸入字表由 Python 以 cp950 產生，方法見檔頭）、`hanshant_gated.swift`（對照兩種做法）。Big5 字可以視為台灣繁中的合法用字。
+
+| Big5 分級 | 被改動 | 性質 |
+|---|---|---|
+| 常用字（A440–C67E） | **44 字** | 大多是一簡對多繁的歧義字。改了會**把正確的繁體改錯** |
+| 次常用字 | 63 字 | 大多其實是簡體字形（体→體、机→機、网→網、确→確、适→適），改了**多半是對的** |
+
+常用字的 44 字：丑 丰 么 于 云 仆 佣 儿 几 占 后 听 喂 坏 夸 尸 帘 干 并 彷 征 愿 扑 挂 挽 斗 晒 朴 杆 杠 杰 沉 泄 涌 漓 筑 腌 舍 苧 范 荐 虫 虱 采。
+
+實際句子（ICU 在部分詞會看上下文，例如「宿舍」「征服」「茶几」「皇后」沒被改）：
+
+| 原文（正確繁中） | 全量 Hans-Hant |
+|---|---|
+| 沉浸式、風采、彷彿、挽回、干擾、范先生 | **沈**浸式、風**採**、**徬**彿、**輓**回、**乾**擾、**範**先生 |
+
+替代做法「**只轉 Big5 常用字以外的字**」（不加依賴，用 Foundation 的 Big5 編碼判斷）：
+
+- 上面那句全部保持原樣，**不會轉錯**。
+- 「超时」→「超時」、「确认」→「確認」照樣修好（时、确 不在常用字內）。
+- **代價：** 常用字裡的簡體字形不會被修正，例如「后台」的「后」、「采用」的「采」。要修這種得用詞彙層級轉換。
+- 這是規劃決策 F 的依據：正式版建議用「只轉常用字以外的字」取代全量 Hans-Hant。這個說法依據的是全字表掃描和自擬句子，還沒在大量 Apple 實際輸出上驗證。
 
 **方向：** 預設用 CJK 比例判斷（見 Q1 第 2 點）。中英混雜的段落如果要指定方向，在該段第一行寫 `@zh-Hant>en` 或 `@en>zh-Hant`。
 
