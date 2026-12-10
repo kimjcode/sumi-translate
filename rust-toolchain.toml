@@ -1,0 +1,4 @@
+# 鎖定 Rust 版本，本機與 CI 一致（time 0.3.48 與 rustc 1.96 的衝突見 docs/spike-01.md）
+[toolchain]
+channel = "1.96.0"
+targets = ["aarch64-apple-darwin"]

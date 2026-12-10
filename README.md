@@ -59,9 +59,28 @@ Sumi 就是為了解決這個硬傷而生的。
 
 ---
 
-## 安裝與編譯
+## 安裝
 
-> ⚠️ 目前**不提供簽章成品**，需要自己 build。整個流程是標準的 Tauri 開發環境。
+> 需要 **Apple 晶片（M 系列）的 Mac**。Intel Mac 請改用下方「從原始碼編譯」。
+
+1. 到 [Releases](https://github.com/kimjcode/sumi-translate/releases) 下載最新的 `Sumi-<版本>-arm64.dmg` 與同名的 `.sha256` 檔。
+2. **先驗證下載檔**（在存放下載檔的資料夾執行）：
+
+   ```bash
+   shasum -a 256 -c Sumi-*-arm64.dmg.sha256
+   gh attestation verify Sumi-*-arm64.dmg --repo kimjcode/sumi-translate
+   ```
+
+   第一行應顯示 `OK`：檔案完整、沒有損壞。第二行需要 [GitHub CLI](https://cli.github.com)，它證明這個檔案是本 repo 的 GitHub Actions 從公開原始碼打包的，不是有人手動上傳的；應顯示 `✓ Verification succeeded!`。這是比較強的檢查。
+3. 打開 dmg，把 `Sumi.app` 拖進「應用程式」資料夾。
+4. 打開 Sumi。第一次 macOS 會說無法驗證它沒有惡意軟體，因為 Sumi **沒有經過 Apple 公證**。按「完成」（不要按「丟到垃圾桶」），到 **系統設定 → 隱私權與安全性**，往下捲到 Sumi 被阻擋的那一行，按「**強制打開**」，再確認一次並輸入密碼。只需要做一次。
+5. 依「首次設定」授權輔助使用。
+
+> **為什麼沒有公證？** 公證需要付費的 Apple Developer 會員。目前改用公開打包＋校驗碼＋來源證明，讓你自己能驗證（步驟 2），理由見 [docs/decisions.md](docs/decisions.md) D13。**請不要為了開啟 Sumi 而關閉 Gatekeeper。**
+
+> **更新到新版後**，先前的「輔助使用」授權會失效，需要整條移除再重新授權（見「首次設定」）。這是未公證版本的已知代價，之後接上正式簽章就會消失。
+
+## 從原始碼編譯
 
 ### 前置需求
 
@@ -102,7 +121,7 @@ Sumi 靠雙擊 `⌘C` 觸發，這需要 macOS 的**輔助使用（Accessibility
 > Sumi 只偵測觸發鍵，**不記錄你打的任何內容**。
 
 > **權限授權後失效？**（未簽章版的已知狀況）
-> 目前提供的是未經 Apple 簽章的版本，每次重新打包後，先前的「輔助使用」授權會失效（清單顯示開著、卻沒作用）。解法：到「輔助使用」清單把 **Sumi 整條移除（−），再重新授權**（只切換開關沒用）。設定頁有「重新檢查」鈕協助你確認。
+> 目前提供的是未經 Apple 簽章的版本，每次更新版本或重新打包後，先前的「輔助使用」授權會失效（清單顯示開著、卻沒作用）。解法：到「輔助使用」清單把 **Sumi 整條移除（−），再重新授權**（只切換開關沒用）。設定頁有「重新檢查」鈕協助你確認。
 > 為什麼暫不簽章：見 [docs/decisions.md](docs/decisions.md)。
 
 ### 2. 貼上 API key
@@ -164,4 +183,4 @@ OS 層監聽（CGEventTap）與浮窗行為依專案慣例採**手動整合測�
 
 [MIT](LICENSE)。
 
-字典資料來自 [ECDICT](https://github.com/skywind3000/ECDICT)：Sumi 在建置時（`npm run build:dict`）下載 ECDICT 並轉為本地 SQLite，**字典資料不隨原始碼散布**（產物已列入 `.gitignore`），目前也不提供編譯成品。ECDICT 採 MIT 授權（Copyright 2025 Linwei），可自由使用。
+字典資料來自 [ECDICT](https://github.com/skywind3000/ECDICT)：Sumi 在建置時（`npm run build:dict`）下載 ECDICT 並轉為本地 SQLite，**字典資料不隨原始碼散布**（產物已列入 `.gitignore`）；Releases 的 App 內含轉好的字典，並附上 ECDICT 的授權聲明（`Sumi.app/Contents/Resources/resources/ECDICT-LICENSE.txt`）。ECDICT 採 MIT 授權（Copyright 2025 Linwei），可自由使用。

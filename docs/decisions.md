@@ -2,6 +2,17 @@
 
 > 已拍板的產品/技術決策。改這裡之前先取得共識；PRD/CLAUDE.md 沒寫清楚的，以本檔為準。
 
+## D13 — 公開發行走「路線 A」：ad-hoc 簽章 + 公開打包與來源證明（2026-12-10）
+
+第一個公開版 `v0.10.0` 起，用 GitHub Actions 發行：推 `v*` tag → 在 CI 公開打包 → 產生 sha256 與 build provenance → 建立 GitHub Release（`.github/workflows/release.yml`）。做法比照 Farpoint。
+
+- **簽章**：bundle 層 ad-hoc 簽章（`bundle.macOS.signingIdentity: "-"`，開 Hardened Runtime、資源完整封裝，`codesign --verify --deep --strict` 可過）。**不做** Developer ID 簽章與 Apple 公證。
+- **已知代價（接受）**：使用者第一次開啟要到「隱私權與安全性」按「強制打開」；**每次更新後輔助使用授權失效**、要整條移除再重授（[issues #13](issues.md)）。README 教安全開法，**不教關 Gatekeeper、不教 `xattr` 移除隔離標記**。
+- **規格**：只支援 Apple 晶片（arm64）；發行 `.dmg`；不做自動更新（不加 `tauri-plugin-updater`）。版號 `v0.10.0` 接續 v0.9 里程碑，`package.json`／`Cargo.toml`／`tauri.conf.json` 三處一致，release workflow 會檢查 tag 與三處相符。
+- **供應鏈**：action 釘完整 commit SHA、預設 `permissions: {}`；release 分兩個 job，跑第三方套件的 build 只有讀取權限，簽來源證明與建 Release 的寫入權限只在不跑套件的 publish；ECDICT 下載驗 sha256（上游未附雜湊，採首次下載檔的雜湊）；OpenCC 釘 `1.3.1`；Rust 以 `rust-toolchain.toml` 鎖 1.96.0、`cargo --locked`。CI 不需要任何 API key。
+- **授權**：App 內含轉好的 ECDICT 字典，隨附 `ECDICT-LICENSE.txt`（MIT 要求附上授權聲明）。
+- **與 D10 的關係**：D10 原定「對外發布時接 Developer ID」。本決策改為**先以路線 A 發 beta**；正式版 `v1.0.0` 再接 Developer ID 簽章 + 公證（根治 #13）。
+
 ## D12 — 移除「always-on 剪貼簿監聽」死功能，定位純雙擊觸發（2026-06-23）
 
 設定頁「進階」section 原有「always-on 剪貼簿監聽（複製即翻）即將推出」預告。經查證是**死功能**：UI 假開關（寫死 `checked={false} disabled`、未綁任何 state）＋ 後端 `always_on_monitor: bool` 死欄位（全專案零消費者，`monitor/` 只跑雙擊 ⌘C）＋ PRD §3.3/§4.1 的「選用模式」承諾。**沒有任何真正的剪貼簿監聽實作。**
@@ -30,6 +41,7 @@
 - **理由**：**保留「陌生環境第一次使用」的測試視角**——未簽章版每次重打包都像新使用者第一次安裝，能持續在真實的「卡住」情境下驗證 onboarding（權限引導、重新檢查、疑難排解）夠不夠順。簽章後這個摩擦會消失，反而看不到第一體驗的痛點。
 - **緩解**：onboarding 已加「重新檢查」鈕 + 「整條移除再重授」疑難排解（issues #13）。
 - **何時做**：要對外發布／給非開發者使用時，再接 Developer ID 簽章 + 公證（一勞永逸，授權跨打包穩定保留）。
+- **2026-12-10 修訂**：公開發行先走 ad-hoc（見 D13），Developer ID 簽章 + 公證延到 `v1.0.0`。
 
 ## D9 — 選單列常駐 + 隱藏 Dock（accessory）（2026-06-17）
 

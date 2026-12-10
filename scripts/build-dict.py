@@ -8,6 +8,7 @@
 需求（建置工具，非 app 依賴）：python3 + `pip3 install opencc`。
 """
 import os
+import hashlib
 import re
 import sqlite3
 import sys
@@ -41,6 +42,8 @@ ECDICT_VERSION = "1.0.28"
 ECDICT_URL = (
     "https://github.com/skywind3000/ECDICT/releases/download/1.0.28/ecdict-sqlite-28.zip"
 )
+# 上游 release 沒附雜湊，這是 2026-06-16 首次下載檔（216765132 bytes，與 GitHub 標示大小相符）的 sha256
+ECDICT_SHA256 = "ea01f76a3b3351021ce47077e89234465cc9441c8793054495320d06c0c3f3f6"
 ECDICT_LICENSE = "MIT (Copyright 2025 Linwei, skywind3000/ECDICT)"
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -57,12 +60,23 @@ def load_converter():
     return opencc.OpenCC("s2twp")
 
 
+def verify_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    if h.hexdigest() != ECDICT_SHA256:
+        os.remove(path)
+        sys.exit(f"ECDICT 雜湊不符（{h.hexdigest()}），已刪除下載檔。來源可能被竄改，請勿繼續。")
+
+
 def download_source():
     os.makedirs(CACHE, exist_ok=True)
     zip_path = os.path.join(CACHE, f"ecdict-sqlite-{ECDICT_VERSION}.zip")
     if not os.path.exists(zip_path):
         print(f"下載 ECDICT {ECDICT_VERSION}（約 207MB，只需一次）…")
         urllib.request.urlretrieve(ECDICT_URL, zip_path)
+    verify_sha256(zip_path)
     db_path = os.path.join(CACHE, "stardict.db")
     if not os.path.exists(db_path):
         print("解壓 stardict.db…")

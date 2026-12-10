@@ -59,7 +59,7 @@ docs/           PRD、architecture
 - 此功能需 **Accessibility（輔助使用）權限**：必須實作 onboarding——說明用途、引導開啟、偵測授權狀態。沒有「0 設定」這回事。
 - Glance 浮窗用 non-activating panel（不奪取前景 App 焦點）。
 - 剪貼簿讀取用 Tauri clipboard plugin 或 `arboard`。
-- 發布需 code signing + notarization（Gatekeeper）。
+- 發布目前只做 ad-hoc 簽章（D13）；正式版 `v1.0.0` 再接 Developer ID 簽章 + 公證（Gatekeeper）。
 
 ## 建置順序（嚴格照階段，不要跳）
 1. **Spike（先做這個）**：最小程式驗證「雙擊 `⌘C` 偵測 + Accessibility 權限流程 + 讀剪貼簿」。這條路通了才往下。
@@ -86,6 +86,9 @@ Windows/Linux · OCR/截圖翻譯 · plugin system · 多 agent · 登入/帳號
 # build: npm run tauri build        # 打包 .app
 # lint:  TBD（尚未設置）
 # test:  (cd src-tauri && cargo test --lib)   # Rust 純邏輯單元測試
+# release: 三處版本（package.json／Cargo.toml／tauri.conf.json）一致後推 vX.Y.Z tag
+#          → .github/workflows/release.yml 打包 dmg + sha256 + 來源證明（D13）
+#          先用 vX.Y.Z-test.N 試發（自動標 pre-release）
 ```
 > 注意：`Cargo.lock` 將 `time` 釘在 0.3.47（0.3.48 與 rustc 1.96 有 coherence 衝突，見 docs/spike-01.md）。升級依賴時勿拉回 0.3.48。
 > 字典產物 `src-tauri/resources/ecdict.sqlite` 不進 git，由 `npm run build:dict` 產生（見 docs/decisions.md D7）。
