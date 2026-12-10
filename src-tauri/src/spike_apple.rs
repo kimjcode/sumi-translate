@@ -185,17 +185,79 @@ fn timed(name: &str, phase: &str, v: i32) {
     );
 }
 
-/// Spike 自我測試：環境變數 SUMI_SPIKE_APPLE_SELFTEST=1 時，在真正的 Sumi App 行程內（NSApp 事件迴圈在跑）
-/// 呼叫 Apple 翻譯並量：啟動後首次、熱路徑、閒置 N 秒後首次（SUMI_SPIKE_APPLE_IDLE_SECS，預設 1800），
-/// 以及各階段 App 與 translationd 的 RSS。只 log 狀態、耗時、譯文長度與記憶體，不 log 任何文字內容（紅線）。
+/// translationd 的（PID, 累計 CPU 時間）。用來判斷閒置期間有沒有別的 App 喚醒它。
+fn translationd_cpu() -> (Option<String>, Option<String>) {
+    let pid = translationd_pid();
+    let cpu = pid.as_deref().and_then(|p| {
+        let o = std::process::Command::new("ps").args(["-o", "time=", "-p", p]).output().ok()?;
+        Some(String::from_utf8_lossy(&o.stdout).trim().to_string())
+    });
+    (pid, cpu)
+}
+
+/// 翻一次並回傳 (ok, ms)；不回傳、不 log 文字內容。
+fn translate_ms(src: &str, tgt: &str, text: &str) -> (bool, u128) {
+    let t = std::time::Instant::now();
+    let ok = translate_blocking(src, tgt, text).is_ok();
+    (ok, t.elapsed().as_millis())
+}
+
+/// Spike 自我測試（App 行程內，NSApp 事件迴圈在跑）。只 log 段號／模式／毫秒／記憶體／PID／CPU 時間，
+/// 不 log 任何文字內容（紅線）。以 SUMI_SPIKE_APPLE_SELFTEST 的值選模式：
+/// - `1`：早期版本（啟動後首次、熱路徑、閒置 SUMI_SPIKE_APPLE_IDLE_SECS 後首次，各階段 RSS）
+/// - `mem`：記憶體基準 (c)。啟動 5 秒後 highFidelity、lowLatency 各翻一次固定短句，之後不再呼叫。
+/// - `idle`：檢查點 0 的閒置重測。每種模式（先 lowLatency 再 highFidelity）：閒置 IDLE_SECS →
+///   第一次翻譯 → 再翻一次（熱路徑）。文字從 SUMI_SPIKE_APPLE_TEXT_FILE 讀；方向 SUMI_SPIKE_APPLE_PAIR
+///   （預設 `en>zh-Hant`）；log 用 SUMI_SPIKE_APPLE_LABEL（例如 `#9`）當段號。
 pub fn selftest_if_requested() {
-    if std::env::var_os("SUMI_SPIKE_APPLE_SELFTEST").is_none() {
+    let Some(mode) = std::env::var("SUMI_SPIKE_APPLE_SELFTEST").ok() else {
         return;
-    }
+    };
     let idle: u64 = std::env::var("SUMI_SPIKE_APPLE_IDLE_SECS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(1800);
+    match mode.as_str() {
+        "mem" => {
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                timed("high", "mem", 2);
+                timed("low", "mem", 1);
+                log::info!("spike_apple selftest: mem translations done");
+            });
+        }
+        "idle" => {
+            let text = std::env::var("SUMI_SPIKE_APPLE_TEXT_FILE")
+                .ok()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map(|t| t.trim().to_string())
+                .unwrap_or_else(|| "The build finished successfully in 42 seconds.".into());
+            let pair = std::env::var("SUMI_SPIKE_APPLE_PAIR").unwrap_or_else(|_| "en>zh-Hant".into());
+            let (src, tgt) = pair.split_once('>').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or(("en".into(), "zh-Hant".into()));
+            let label = std::env::var("SUMI_SPIKE_APPLE_LABEL").unwrap_or_else(|_| "fixed".into());
+            std::thread::spawn(move || {
+                log::info!("spike_apple idle: start label={label} idle_secs={idle} strategy_supported={}", strategy_supported());
+                for (name, v) in [("low", 1), ("high", 2)] {
+                    let (pid0, cpu0) = translationd_cpu();
+                    log::info!("spike_apple idle: mode={name} idle_begin translationd_pid={pid0:?} cpu={cpu0:?}");
+                    std::thread::sleep(std::time::Duration::from_secs(idle));
+                    let (pid1, cpu1) = translationd_cpu();
+                    let woken = pid0 != pid1 || cpu0 != cpu1;
+                    log::info!("spike_apple idle: mode={name} idle_end translationd_pid={pid1:?} cpu={cpu1:?} woken_during_idle={woken}");
+                    set_strategy(v);
+                    let (ok1, ms1) = translate_ms(&src, &tgt, &text);
+                    log::info!("spike_apple idle: label={label} mode={name} phase=idle_first ok={ok1} ms={ms1}");
+                    let (ok2, ms2) = translate_ms(&src, &tgt, &text);
+                    log::info!("spike_apple idle: label={label} mode={name} phase=warm ok={ok2} ms={ms2}");
+                }
+                log::info!("spike_apple idle: done");
+            });
+        }
+        _ => legacy_selftest(idle),
+    }
+}
+
+fn legacy_selftest(idle: u64) {
     std::thread::spawn(move || {
         // 等 App 啟動完、記憶體穩定再量基準。
         std::thread::sleep(std::time::Duration::from_secs(5));
