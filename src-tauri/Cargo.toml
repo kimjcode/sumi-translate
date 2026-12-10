@@ -1,6 +1,6 @@
 [package]
 name = "sumi"
-version = "0.10.0"
+version = "0.10.0-spike.1"
 description = "Sumi — macOS 翻譯工具"
 authors = ["KimJ"]
 edition = "2021"

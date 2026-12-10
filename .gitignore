@@ -36,3 +36,6 @@ src-tauri/target
 src-tauri/resources/ecdict.sqlite
 scripts/.cache/
 docs/tasks/
+
+# spike/apple-translation：使用者樣本與盲評輸出可能含工作內容，不進 git
+spike/apple-translation/private/

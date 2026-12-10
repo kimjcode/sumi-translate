@@ -4,7 +4,8 @@ name: CI
 # 不需要任何翻譯 API key，測試也不打外部 API。
 on:
   push:
-    branches: [master]
+    # spike/apple-translation：Q5 驗證 Swift 橋接能否在 Actions 打包（此分支不併入 master）
+    branches: [master, "spike/apple-translation"]
   pull_request:
 
 # 預設沒有任何權限，job 只拿自己要的。
@@ -25,6 +26,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Show toolchain (spike evidence)
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun swiftc --version
+          xcrun --show-sdk-version
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -55,7 +63,12 @@ jobs:
         run: cargo test --lib --locked
 
       - name: Build the app
-        run: npm run tauri build -- --bundles app -- --locked
+        run: npm run tauri build -- --bundles app,dmg -- --locked
 
       - name: Verify the signature
         run: codesign --verify --deep --strict --verbose=2 src-tauri/target/release/bundle/macos/Sumi.app
+
+      - name: Check Translation is weak-linked and DMG exists (spike evidence)
+        run: |
+          otool -L src-tauri/target/release/bundle/macos/Sumi.app/Contents/MacOS/sumi | grep -E "Translation|swift_Concurrency"
+          ls -la src-tauri/target/release/bundle/dmg/

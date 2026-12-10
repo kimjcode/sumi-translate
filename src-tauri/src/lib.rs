@@ -3,6 +3,7 @@ mod pipeline;
 mod providers;
 mod router;
 mod settings;
+pub mod spike_apple;
 mod windows;
 mod workbench;
 
@@ -136,6 +137,7 @@ pub fn run() {
             open_accessibility_settings,
             glance_activity,
             hide_glance,
+            spike_apple::spike_apple_translate,
             settings::get_settings,
             settings::set_settings,
             settings::set_api_key,
@@ -179,6 +181,7 @@ pub fn run() {
                 show_settings(&handle);
             }
             monitor::spawn(handle);
+            spike_apple::selftest_if_requested();
             Ok(())
         })
         .build(tauri::generate_context!())
