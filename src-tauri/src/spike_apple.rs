@@ -128,9 +128,16 @@ pub async fn spike_apple_translate(
 /// Bench 用：走既有 Google provider（不改 providers），key 從 Keychain 讀（同 settings.rs 的 service/account）。
 /// 回傳譯文；key 不會出現在回傳或錯誤字串裡（ProviderError::user_message 已去敏）。
 pub fn google_for_bench(text: &str, target: &str) -> Result<String, String> {
-    let key = keyring::Entry::new("com.kimj.sumi", "google_api_key")
-        .and_then(|e| e.get_password())
-        .map_err(|_| "Google API key not found in Keychain".to_string())?;
+    // 每次執行只讀 Keychain 一次（成功或失敗都快取）：bench 不在該項目的存取清單內，
+    // 每讀一次就跳一次密碼框（實測踩到：20 段樣本跳 20 次）。
+    static KEY: std::sync::OnceLock<Result<String, String>> = std::sync::OnceLock::new();
+    let key = KEY
+        .get_or_init(|| {
+            keyring::Entry::new("com.kimj.sumi", "google_api_key")
+                .and_then(|e| e.get_password())
+                .map_err(|_| "Google API key not found in Keychain".to_string())
+        })
+        .clone()?;
     let client = crate::providers::http_client();
     tauri::async_runtime::block_on(crate::providers::translate(
         crate::providers::Provider::Google,

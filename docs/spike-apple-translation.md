@@ -26,8 +26,8 @@
 |---|---|---|
 | Q1 Rust 能不能在沒有 SwiftUI 視窗的情況下呼叫 | **可行（有條件）** | 最低需要 **macOS 26.0**。主執行緒必須在跑 run loop，而且呼叫前要自己判斷來源語言 |
 | Q2 語言包還沒下載時 | **有條件** | 不會跳系統 UI，翻譯時丟 `notInstalled`。偵測做得到。要引導下載得靠有視窗的 SwiftUI，或帶使用者去系統設定。本機重現不了，實測待補 |
-| Q3 Glance 延遲 <800ms | **待正式樣本**；暫用樣本下**看策略和系統版本而定** | 26.4 以上：lowLatency 可以達標，highFidelity（也就是預設）長句和閒置後第一次都會超標。26.0–26.3 沒量 |
-| Q4 品質盲評 | **待樣本** | 三欄工具（Apple 低延遲、Apple 高品質、Google）已完成，Apple 欄一律套 Hans-Hant |
+| Q3 Glance 延遲 <800ms | **有條件**（26.4 以上看策略；26.0–26.3 沒量） | 20 段正式樣本：lowLatency **20/20** 達標（p90 75ms）；highFidelity（也就是預設）**14/20**（p90 901ms），失敗的都是長句；閒置後第一次 highFidelity 連短句都超標 |
+| Q4 品質盲評 | **待評分** | 20 段三欄盲評表已產出，等使用者評完再解盲 |
 | Q5 GitHub Actions 打包 DMG 和 codesign | **可行（已實測）** | [CI run 48491430954](https://github.com/kimjcode/sumi-translate/actions/runs/48491430954) 通過：DMG 產出、`codesign --verify --deep --strict` 通過、Translation 是 weak link |
 
 ---
@@ -124,9 +124,41 @@ cd src-tauri && cargo run --release --example apple_translate_bench -- status
 | macOS 26.0–26.3 | 不能選，只有系統當時唯一的行為 | **沒量**。這台是 27.2，需要 26.0–26.3 的機器或 VM 才量得到。當時的單一模型比較接近哪一種策略，無法從文件推斷 |
 | macOS 26.4 以上 | lowLatency / highFidelity；**預設 = highFidelity** | 本機實測：`LanguageAvailability().preferredStrategy` 和預設 session 的 `preferredStrategy` 都回 `highFidelity` |
 
-### 26.4 以上的延遲
+### 26.4 以上的延遲：正式樣本（20 段）
 
-> 以下句子都是**自擬的暫用樣本**，不是你提供的 20 段，Q3 正式答案要等樣本。
+樣本是使用者提供的 20 段：短詞 5 段、log 3 段、bug 報告和 email、技術文件、中翻英，以及中英混雜。樣本本身放在 `spike/apple-translation/private/`，不進 git。量測方式：bench，macOS 27.2.1，時間含 Hans-Hant 後處理。熱路徑是同一 session 連翻 3 次的中位數，新 session 是每段前先丟掉 session 再翻。
+
+| 策略 | 熱路徑 p50 | p90 | max | <800ms | 新 session p50 / p90 / max |
+|---|---|---|---|---|---|
+| lowLatency | **55 ms** | 75 ms | 137 ms | **20/20** | 58 / 80 / 140 ms |
+| highFidelity（預設） | 634 ms | 901 ms | 1158 ms | **14/20** | 635 / 926 / 1180 ms |
+
+逐段（熱路徑 ms）：
+
+| # | 類型 | 方向 | 字元數 | lowLatency | highFidelity |
+|---|---|---|---|---|---|
+| 1–5 | 短詞 | 混合 | 4–14 | 5–16 | 183–203 |
+| 6 | log | en→zh | 145 | 79 | **877** ❌ |
+| 7 | log | en→zh | 118 | 56 | **800** ❌ |
+| 8 | log | en→zh | 97 | 55 | 492 |
+| 9 | 重現步驟 | en→zh | 240 | 137 | **1158** ❌ |
+| 10 | bug 回覆 | en→zh | 135 | 51 | 634 |
+| 11 | email | en→zh | 214 | 74 | **966** ❌ |
+| 12 | 技術文件 | en→zh | 171 | 63 | 689 |
+| 13 | 技術文件 | en→zh | 142 | 56 | 655 |
+| 14 | 中文 email | zh→en | 77 | 75 | **901** ❌ |
+| 15–17 | 中文 | zh→en | 38–70 | 35–65 | 541–681 |
+| 18 | 中英混雜 | zh→en | 68 | 30 | 455 |
+| 19 | 中英混雜 | en→zh | 107 | 44 | 603 |
+| 20 | email | en→zh | 185 | 62 | **821** ❌ |
+
+- highFidelity 失敗的 6 段都是長句（英文約 118 字元以上，或中文 77 字）。短詞也要約 190ms，因為每次都有固定開銷。
+- 方向全部依 CJK 比例規則判斷，沒有用 `@` 指定，20 段的結果都和預期一致（#18、#19 是中英混雜）。
+- 實測順帶發現一個工具問題：盲評第一次執行時，bench 每段都讀一次 Keychain，導致系統一直跳密碼框。已改成每次執行只讀一次（`OnceLock`，成功或失敗都快取）。正式程式沒這個問題，因為它有 `SettingsState` 的快取。
+
+### 26.4 以上的延遲：暫用樣本（早期）
+
+> 以下是**自擬的暫用樣本**，正式結論以上面的 20 段為準。
 
 **(1) 不同長度（bench，6 段：log、user story、email、技術文件、中文 bug 回報、中文 Jira 備註）**
 
@@ -180,7 +212,9 @@ cd src-tauri && cargo run --release --example apple_translate_bench -- latency .
 
 ## Q4：品質盲評
 
-### 結論：等樣本（短詞、log、中翻英、中英混雜）
+### 結論：等使用者評分
+
+20 段的三欄盲評表已產出，放在 `spike/apple-translation/private/out/blind.md`，不進 git。三欄都沒有翻譯失敗。解盲對照在 `blind-key.md`，評完再打開。
 
 工具：`apple_translate_bench blind <samples> <out>` 會產出
 
@@ -240,7 +274,7 @@ otool -L → Translation.framework ... (current version 365.11.0, weak)
 
 ## 還沒完成的
 
-1. Q3、Q4：等 20 段樣本（短詞、log、中翻英、中英混雜）
+1. Q4：使用者盲評評分後解盲、寫結論
 2. Q2：移除繁中語言包後實測 `notInstalled`
 3. Q3：macOS 26.0–26.3 的延遲（需要對應版本的機器或 VM）
 4. Q3：只用 lowLatency 的乾淨閒置測試（現在的 495ms 偏低）
