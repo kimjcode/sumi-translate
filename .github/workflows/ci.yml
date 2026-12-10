@@ -34,6 +34,11 @@ jobs:
       - name: Install npm packages
         run: npm ci
 
+      # 釘 Python 版本：OpenCC 1.3.1 只有 cp310–cp314 的 wheel，runner 預設的 3.15 裝不了。
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
       - name: Build the dictionary
         run: |
           python3 -m venv .venv
