@@ -315,7 +315,7 @@ function SettingsForm() {
               id="gemini-key"
               type="password"
               value={geminiDraft}
-              placeholder="Workbench 文法 / 語境用，只存入 macOS Keychain"
+              placeholder="字典查無時的 AI 字義用，只存入 macOS Keychain"
               onChange={(e) => setGeminiDraft(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && geminiDraft.trim()) saveGeminiKey();

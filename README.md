@@ -18,9 +18,9 @@ Most of the time it's invisible: no Dock icon, not in `⌘Tab`, just a small ink
 If you read English or Japanese every day, does this sound familiar?
 
 - You're reading a log, a tech doc or a Jira ticket and hit a word you don't know. ⌘C, switch to the browser, paste into a translator, read, switch back. Dozens of times a day, and your focus is in pieces.
-- There are plenty of translation popups (Easydict, Pot…), but they're read-only: once you've read it, it's gone. If you need to fix a client's broken English, or turn your own draft into natural English for an email, a read-only popup isn't enough.
+- There are plenty of good translation popups (Easydict, Pot…). But when you need to fix a client's broken English, or turn your own draft into natural English for an email, you want two things at once: a popup that doesn't steal focus while you glance, and a place to edit right there when you need to.
 
-Sumi is built to fix exactly that.
+Sumi is built for exactly that: the Glance popup never takes focus, and ⌘↩ expands it, source and translation together, into a bilingual workbench that retranslates as soon as you pause typing.
 
 ---
 
@@ -36,7 +36,7 @@ Sumi is built to fix exactly that.
 
 - In Glance, press ⌘↩ (or click expand) to open a two-column workbench.
 - **The source is editable and retranslates itself:** change the source text and Sumi retranslates after a 400 ms pause. Great for polishing an English email or PR description.
-- **Click a word for the dictionary:** click any English word in the source or translation to see a local dictionary card.
+- **Click a word for the dictionary:** click any English word in the source to see a local dictionary card.
 - **Blank canvas:** double-press ⌘C without copying anything new and you get an empty Workbench to use as a translation sandbox.
 
 ### Details for engineers and heavy users
