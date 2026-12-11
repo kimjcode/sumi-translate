@@ -687,11 +687,15 @@ pub fn experiment_translate(
             None => fm_translate_timeout(&fm_tgt, text, FM_TIMEOUT),
         };
         match r {
+            Ok(out) if looks_untranslated(text, &out, &tgt) => log::warn!(
+                "spike_apple experiment: fm output looks untranslated ({}->{}, {} chars in, {} chars out, {}ms); fallback to apple-highFidelity",
+                src, tgt, text.chars().count(), out.chars().count(), t.elapsed().as_millis()
+            ),
             Ok(out) => {
                 let out = if to_zh { hans_to_hant_gated(&out) } else { out };
                 log::info!(
-                    "spike_apple experiment: engine=apple-fm {}->{} {} chars first_partial={}ms total={}ms active={active}",
-                    src, tgt, text.chars().count(),
+                    "spike_apple experiment: engine=apple-fm {}->{} {} chars in, {} out, first_partial={}ms total={}ms active={active}",
+                    src, tgt, text.chars().count(), out.chars().count(),
                     first_ms.load(std::sync::atomic::Ordering::Relaxed), t.elapsed().as_millis()
                 );
                 return Some((out, src, target));
@@ -724,6 +728,65 @@ pub fn experiment_translate(
             log::warn!("spike_apple experiment: fallback to MT (reason={reason}, {}ms)", t.elapsed().as_millis());
             None
         }
+    }
+}
+
+/// 裝置端模型偶爾把原文照抄回來（Kim 實測韓文、印地文各一次；CLI 重現不出來）。
+/// 「看起來沒翻」：輸出空白、與原文相同（忽略空白），或目標是中文但輸出的字母裡漢字不到三成、
+/// 目標是英文但 ASCII 字母不到一半。誤判的代價只是多走一次 Apple Translation。
+pub fn looks_untranslated(input: &str, output: &str, tgt: &str) -> bool {
+    let norm = |s: &str| s.split_whitespace().collect::<String>();
+    let out = norm(output);
+    if out.is_empty() || out == norm(input) {
+        return true;
+    }
+    let letters: Vec<char> = output.chars().filter(|c| c.is_alphabetic()).collect();
+    if letters.is_empty() {
+        return false;
+    }
+    let share = |f: &dyn Fn(char) -> bool| {
+        letters.iter().filter(|c| f(**c)).count() as f64 / letters.len() as f64
+    };
+    match tgt {
+        "zh" => share(&is_han) < 0.3,
+        "en" => share(&|c: char| c.is_ascii_alphabetic()) < 0.5,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod untranslated_tests {
+    use super::looks_untranslated;
+
+    #[test]
+    fn echoed_source_is_untranslated() {
+        let ko = "오늘 날씨가 정말 좋네요.";
+        assert!(looks_untranslated(ko, ko, "zh"));
+        assert!(looks_untranslated(ko, &format!(" {ko}\n"), "zh"));
+        assert!(looks_untranslated("Hello", "   ", "zh"));
+    }
+
+    #[test]
+    fn wrong_script_is_untranslated() {
+        // 目標中文卻幾乎都是韓文／英文。
+        assert!(looks_untranslated("x", "오늘 날씨가 정말 좋네요", "zh"));
+        assert!(looks_untranslated("x", "The quick brown fox", "zh"));
+        // 目標英文卻是中文。
+        assert!(looks_untranslated("記憶體不足", "記憶體不夠", "en"));
+    }
+
+    #[test]
+    fn real_translations_pass() {
+        assert!(!looks_untranslated("오늘…", "我喜歡在日落時分散步。", "zh"));
+        // 保留識別字的技術譯文仍以中文為主。
+        assert!(!looks_untranslated(
+            "Consider raising max_connections.",
+            "請考慮提高 max_connections 的值，或縮短閒置逾時。",
+            "zh"
+        ));
+        assert!(!looks_untranslated("記憶體不足", "Insufficient memory", "en"));
+        // 只有數字、符號時不判定。
+        assert!(!looks_untranslated("3.2.1", "3.2.1 版", "zh"));
     }
 }
 
