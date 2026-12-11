@@ -1,5 +1,5 @@
 //! 語言/路由層：依設定（固定目標 / 語言配對）解析目標語言並翻譯。
-//! 配對用「方案 A」：先翻成「我的語言」，偵測到來源就是我的語言時才回頭翻成對照語言。
+//! 來源語言在本機判斷（決策 C），配對模式「先判斷、只翻一次」；引擎依 D14 順序選擇。
 //! 紅線：不在此 log 內容。
 
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,8 @@ pub struct Routed {
     pub text: String,
     pub detected_source: Option<String>,
     pub target_lang: String,
+    /// 實際翻譯的引擎名稱（給 UI 顯示）。
+    pub engine: String,
 }
 
 /// 取語言碼的「基底語言」：去掉地區、轉小寫。`zh-TW`→`zh`、`EN-US`→`en`、`ZH`→`zh`。
@@ -181,47 +183,239 @@ fn detect_source_with(s: &str, system: impl Fn(&str) -> Option<String>) -> Strin
     "en".to_string()
 }
 
-/// 依設定解析目標並翻譯。Glance 與 Workbench 共用此入口。
-pub async fn translate_routed(
-    settings: &Settings,
-    provider: Provider,
-    api_key: &str,
-    client: &reqwest::Client,
-    text: &str,
-) -> Result<Routed, ProviderError> {
-    match settings.lang_mode {
-        LangMode::Fixed => {
-            let t =
-                providers::translate(provider, client, api_key, text, &settings.target_lang).await?;
-            Ok(Routed {
-                text: t.text,
-                detected_source: t.detected_source,
-                target_lang: settings.target_lang.clone(),
-            })
+// ───────────── 引擎選擇器（D14，計畫 1.3）─────────────
+// 每次翻譯依序嘗試：Apple 裝置端模型 → Apple Translation → MT（有 key 才有）。
+// 每一層翻之前先查可用狀態；失敗就換下一層。Glance 與 Workbench 共用。
+
+/// 翻譯引擎。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Engine {
+    AppleFm,
+    AppleTranslation,
+    Mt(Provider),
+}
+
+impl Engine {
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            Engine::AppleFm => providers::apple_fm::NAME,
+            Engine::AppleTranslation => providers::apple_translation::NAME,
+            Engine::Mt(p) => p.display_name(),
         }
+    }
+
+    /// log 用代號。
+    fn code(&self) -> &'static str {
+        match self {
+            Engine::AppleFm => "apple-fm",
+            Engine::AppleTranslation => "apple-translation",
+            Engine::Mt(Provider::Google) => "google",
+            Engine::Mt(Provider::Deepl) => "deepl",
+        }
+    }
+}
+
+/// 某一層沒成功的紀錄。`ran`＝真的送出翻譯（不是在可用狀態檢查就被擋下）。
+#[derive(Debug)]
+pub struct Attempt {
+    pub engine: Engine,
+    pub error: ProviderError,
+    pub ran: bool,
+}
+
+/// 所有引擎都失敗時的錯誤（帶引擎，訊息才講得出是誰、怎麼解）。
+#[derive(Debug)]
+pub struct RouteError {
+    pub engine: Engine,
+    pub error: ProviderError,
+}
+
+impl RouteError {
+    pub fn user_message(&self) -> String {
+        self.error.user_message_named(self.engine.display_name())
+    }
+}
+
+/// 全部失敗時要給使用者看哪一個錯誤（純邏輯，可單測）：
+/// 1. 有真的跑過的：有逾時就報逾時（「再按一次 ⌘C 重試」），否則報最後跑的那個。
+/// 2. 都沒跑：語言包沒下載（免費、可自己解）優先，其次是「沒設 key」，再其次第一個。
+pub fn pick_error(attempts: Vec<Attempt>) -> Option<RouteError> {
+    let ran: Vec<usize> = (0..attempts.len()).filter(|&i| attempts[i].ran).collect();
+    let chosen = match ran.last() {
+        Some(&last) => ran
+            .iter()
+            .copied()
+            .find(|&i| matches!(attempts[i].error, ProviderError::Timeout))
+            .unwrap_or(last),
+        None => attempts
+            .iter()
+            .position(|a| matches!(a.error, ProviderError::NotInstalled))
+            .or_else(|| attempts.iter().position(|a| matches!(a.error, ProviderError::MissingKey)))
+            .unwrap_or(0),
+    };
+    attempts.into_iter().nth(chosen).map(|a| RouteError {
+        engine: a.engine,
+        error: a.error,
+    })
+}
+
+/// 依設定與本機判斷的來源，決定 (來源, 目標)。配對模式「先判斷、只翻一次」（決策 C）。
+pub fn resolve_direction(settings: &Settings, src: &str) -> String {
+    match settings.lang_mode {
+        LangMode::Fixed => settings.target_lang.clone(),
         LangMode::Pairing => {
-            let my = &settings.my_lang;
-            let counterpart = &settings.counterpart_lang;
-            // 先翻成「我的語言」。
-            let first = providers::translate(provider, client, api_key, text, my).await?;
-            if should_use_counterpart(first.detected_source.as_deref(), my, counterpart) {
-                // 來源就是我的語言 → 改翻成對照語言。
-                let second =
-                    providers::translate(provider, client, api_key, text, counterpart).await?;
-                Ok(Routed {
-                    text: second.text,
-                    detected_source: first.detected_source,
-                    target_lang: counterpart.clone(),
-                })
+            if should_use_counterpart(Some(src), &settings.my_lang, &settings.counterpart_lang) {
+                settings.counterpart_lang.clone()
             } else {
-                Ok(Routed {
-                    text: first.text,
-                    detected_source: first.detected_source,
-                    target_lang: my.clone(),
-                })
+                settings.my_lang.clone()
             }
         }
     }
+}
+
+/// 等待上限（計畫 1.4 改成依長度動態設定）。
+fn engine_timeout(engine: Engine) -> std::time::Duration {
+    match engine {
+        Engine::AppleFm => std::time::Duration::from_secs(15),
+        _ => std::time::Duration::from_secs(10),
+    }
+}
+
+/// Apple 兩層的實際呼叫（抽成 trait，單元測試可換成假的）。
+pub trait AppleBackend {
+    fn ready(&self, engine: Engine, src: &str, tgt: &str) -> Result<(), ProviderError>;
+    fn run(&self, engine: Engine, src: &str, tgt: &str, text: &str) -> Result<providers::Translation, ProviderError>;
+}
+
+/// 正式版：呼叫 providers 的 Apple 引擎。
+pub struct SystemApple;
+
+impl AppleBackend for SystemApple {
+    fn ready(&self, engine: Engine, src: &str, tgt: &str) -> Result<(), ProviderError> {
+        use providers::{apple_fm, apple_translation};
+        match engine {
+            Engine::AppleFm => apple_fm::fm_target(tgt)
+                .ok_or(ProviderError::Unsupported)
+                .and_then(|_| apple_fm::ready()),
+            Engine::AppleTranslation => apple_translation::ready(src, tgt),
+            Engine::Mt(_) => Err(ProviderError::Unsupported),
+        }
+    }
+
+    fn run(&self, engine: Engine, src: &str, tgt: &str, text: &str) -> Result<providers::Translation, ProviderError> {
+        use providers::{apple_fm, apple_translation};
+        let limit = engine_timeout(engine);
+        match engine {
+            Engine::AppleFm => apple_fm::translate_blocking(src, tgt, text, limit),
+            Engine::AppleTranslation => apple_translation::translate_blocking(src, tgt, text, limit),
+            Engine::Mt(_) => Err(ProviderError::Unsupported),
+        }
+    }
+}
+
+/// Apple 兩層（阻塞，在 blocking 執行緒跑：Apple Translation 不可在主執行緒同步等）。
+/// 成功回 (引擎, 譯文)；每層沒成功都記進 attempts。
+fn apple_chain_blocking(
+    backend: &impl AppleBackend,
+    src: &str,
+    tgt: &str,
+    text: &str,
+    attempts: &mut Vec<Attempt>,
+) -> Option<(Engine, providers::Translation)> {
+    // 同一種語言（例如固定目標＝繁中、原文也是中文）不是 Apple 引擎的工作，交給 MT。
+    if base_lang(src) == base_lang(tgt) {
+        for engine in [Engine::AppleFm, Engine::AppleTranslation] {
+            attempts.push(Attempt { engine, error: ProviderError::Unsupported, ran: false });
+        }
+        return None;
+    }
+    for engine in [Engine::AppleFm, Engine::AppleTranslation] {
+        let ready = backend.ready(engine, src, tgt);
+        if let Some(tr) = try_engine(engine, ready, attempts, || backend.run(engine, src, tgt, text)) {
+            return Some((engine, tr));
+        }
+    }
+    None
+}
+
+/// 一層：可用才跑；沒成功就記一筆 Attempt。log 只記引擎、狀態代號、毫秒。
+fn try_engine(
+    engine: Engine,
+    ready: Result<(), ProviderError>,
+    attempts: &mut Vec<Attempt>,
+    run: impl FnOnce() -> Result<providers::Translation, ProviderError>,
+) -> Option<providers::Translation> {
+    if let Err(error) = ready {
+        log::info!("engine {} skipped: {}", engine.code(), error.log_code());
+        attempts.push(Attempt { engine, error, ran: false });
+        return None;
+    }
+    let t = std::time::Instant::now();
+    match run() {
+        Ok(tr) => {
+            log::info!("engine {} ok in {}ms", engine.code(), t.elapsed().as_millis());
+            Some(tr)
+        }
+        Err(error) => {
+            log::warn!(
+                "engine {} failed: {} after {}ms",
+                engine.code(),
+                error.log_code(),
+                t.elapsed().as_millis()
+            );
+            attempts.push(Attempt { engine, error, ran: true });
+            None
+        }
+    }
+}
+
+/// 依設定解析目標並翻譯。Glance 與 Workbench 共用此入口。
+/// `api_key` 為 None 表示 MT 沒設 key（只試 Apple 兩層）。
+pub async fn translate_routed(
+    settings: &Settings,
+    provider: Provider,
+    api_key: Option<&str>,
+    client: &reqwest::Client,
+    text: &str,
+) -> Result<Routed, RouteError> {
+    let src = detect_source(text);
+    let tgt = resolve_direction(settings, &src);
+
+    let (s, t, x) = (src.clone(), tgt.clone(), text.to_string());
+    let (hit, mut attempts) = tauri::async_runtime::spawn_blocking(move || {
+        let mut attempts = Vec::new();
+        let hit = apple_chain_blocking(&SystemApple, &s, &t, &x, &mut attempts);
+        (hit, attempts)
+    })
+    .await
+    .unwrap_or_else(|_| (None, Vec::new()));
+
+    if let Some((engine, tr)) = hit {
+        return Ok(Routed {
+            text: tr.text,
+            detected_source: tr.detected_source,
+            target_lang: tgt,
+            engine: engine.display_name().into(),
+        });
+    }
+
+    let mt = Engine::Mt(provider);
+    match api_key {
+        None => attempts.push(Attempt { engine: mt, error: ProviderError::MissingKey, ran: false }),
+        Some(key) => match providers::translate(provider, client, key, text, &tgt).await {
+            Ok(tr) => {
+                return Ok(Routed {
+                    text: tr.text,
+                    // provider 有偵測就用它的（較準），否則用本機判斷。
+                    detected_source: tr.detected_source.or(Some(src)),
+                    target_lang: tgt,
+                    engine: mt.display_name().into(),
+                })
+            }
+            Err(error) => attempts.push(Attempt { engine: mt, error, ran: true }),
+        },
+    }
+    Err(pick_error(attempts).expect("MT attempt always recorded"))
 }
 
 #[cfg(test)]
@@ -365,5 +559,173 @@ mod tests {
         assert_eq!(detect_source("Buenos días, ¿cómo estás? Hoy hace muy buen tiempo."), "es");
         assert_eq!(detect_source("The quick brown fox jumps over the lazy dog."), "en");
         assert_eq!(detect_source("Ok"), "en");
+    }
+
+    // ---- 引擎選擇器（計畫 1.3）----
+
+    use std::cell::RefCell;
+
+    /// 假的 Apple 後端：每層可設定「可用狀態」與「翻譯結果」，並記錄被呼叫的順序。
+    struct Fake {
+        fm: (Result<(), ProviderError>, Result<&'static str, ProviderError>),
+        at: (Result<(), ProviderError>, Result<&'static str, ProviderError>),
+        ran: RefCell<Vec<Engine>>,
+    }
+
+    fn clone_err(e: &ProviderError) -> ProviderError {
+        match e {
+            ProviderError::NotInstalled => ProviderError::NotInstalled,
+            ProviderError::Unsupported => ProviderError::Unsupported,
+            ProviderError::Unavailable(c) => ProviderError::Unavailable(c),
+            ProviderError::Timeout => ProviderError::Timeout,
+            ProviderError::Untranslated => ProviderError::Untranslated,
+            ProviderError::MissingKey => ProviderError::MissingKey,
+            _ => ProviderError::Parse("x".into()),
+        }
+    }
+
+    impl AppleBackend for Fake {
+        fn ready(&self, engine: Engine, _: &str, _: &str) -> Result<(), ProviderError> {
+            let r = if engine == Engine::AppleFm { &self.fm.0 } else { &self.at.0 };
+            r.as_ref().map(|_| ()).map_err(clone_err)
+        }
+        fn run(&self, engine: Engine, src: &str, _: &str, _: &str) -> Result<providers::Translation, ProviderError> {
+            self.ran.borrow_mut().push(engine);
+            let r = if engine == Engine::AppleFm { &self.fm.1 } else { &self.at.1 };
+            r.as_ref()
+                .map(|t| providers::Translation { text: t.to_string(), detected_source: Some(src.into()) })
+                .map_err(clone_err)
+        }
+    }
+
+    const OK: (Result<(), ProviderError>, Result<&str, ProviderError>) = (Ok(()), Ok("譯文"));
+
+    fn fake(
+        fm: (Result<(), ProviderError>, Result<&'static str, ProviderError>),
+        at: (Result<(), ProviderError>, Result<&'static str, ProviderError>),
+    ) -> Fake {
+        Fake { fm, at, ran: RefCell::new(Vec::new()) }
+    }
+
+    fn chain(f: &Fake) -> (Option<Engine>, Vec<Attempt>) {
+        let mut attempts = Vec::new();
+        let hit = apple_chain_blocking(f, "en", "zh-TW", "hello", &mut attempts).map(|(e, _)| e);
+        (hit, attempts)
+    }
+
+    #[test]
+    fn fm_ready_and_ok_is_used_first() {
+        let f = fake(OK, OK);
+        assert_eq!(chain(&f).0, Some(Engine::AppleFm));
+        assert_eq!(*f.ran.borrow(), vec![Engine::AppleFm], "成功就不再跑下一層");
+    }
+
+    #[test]
+    fn fm_unavailable_falls_to_apple_translation() {
+        let f = fake((Err(ProviderError::Unavailable("apple_intelligence_off")), Ok("x")), OK);
+        let (hit, attempts) = chain(&f);
+        assert_eq!(hit, Some(Engine::AppleTranslation));
+        assert_eq!(*f.ran.borrow(), vec![Engine::AppleTranslation], "不可用的層不跑");
+        assert!(!attempts[0].ran);
+    }
+
+    #[test]
+    fn fm_timeout_or_untranslated_falls_to_apple_translation() {
+        for err in [ProviderError::Timeout, ProviderError::Untranslated, ProviderError::Unavailable("guardrail")] {
+            let f = fake((Ok(()), Err(err)), OK);
+            let (hit, attempts) = chain(&f);
+            assert_eq!(hit, Some(Engine::AppleTranslation));
+            assert!(attempts[0].ran);
+        }
+    }
+
+    #[test]
+    fn both_apple_fail_returns_none_with_attempts() {
+        let f = fake((Ok(()), Err(ProviderError::Timeout)), (Err(ProviderError::NotInstalled), Ok("x")));
+        let (hit, attempts) = chain(&f);
+        assert_eq!(hit, None);
+        assert_eq!(attempts.len(), 2);
+    }
+
+    #[test]
+    fn same_language_skips_apple_entirely() {
+        let f = fake(OK, OK);
+        let mut attempts = Vec::new();
+        assert!(apple_chain_blocking(&f, "zh", "zh-TW", "你好", &mut attempts).is_none());
+        assert!(f.ran.borrow().is_empty());
+        assert_eq!(attempts.len(), 2);
+    }
+
+    fn att(engine: Engine, error: ProviderError, ran: bool) -> Attempt {
+        Attempt { engine, error, ran }
+    }
+
+    #[test]
+    fn final_error_old_mac_without_key_asks_for_key() {
+        let e = pick_error(vec![
+            att(Engine::AppleFm, ProviderError::Unsupported, false),
+            att(Engine::AppleTranslation, ProviderError::Unsupported, false),
+            att(Engine::Mt(Provider::Google), ProviderError::MissingKey, false),
+        ])
+        .unwrap();
+        assert!(matches!(e.error, ProviderError::MissingKey));
+        assert!(e.user_message().contains("Google"));
+    }
+
+    #[test]
+    fn final_error_prefers_free_language_pack_over_key() {
+        let e = pick_error(vec![
+            att(Engine::AppleFm, ProviderError::Unavailable("apple_intelligence_off"), false),
+            att(Engine::AppleTranslation, ProviderError::NotInstalled, false),
+            att(Engine::Mt(Provider::Google), ProviderError::MissingKey, false),
+        ])
+        .unwrap();
+        assert!(matches!(e.error, ProviderError::NotInstalled));
+        assert_eq!(e.engine, Engine::AppleTranslation);
+    }
+
+    #[test]
+    fn final_error_timeout_wins_and_says_retry() {
+        let e = pick_error(vec![
+            att(Engine::AppleFm, ProviderError::Timeout, true),
+            att(Engine::AppleTranslation, ProviderError::NotInstalled, false),
+            att(Engine::Mt(Provider::Google), ProviderError::Network("x".into()), true),
+        ])
+        .unwrap();
+        assert!(matches!(e.error, ProviderError::Timeout));
+        assert!(e.user_message().contains("⌘C"));
+    }
+
+    #[test]
+    fn final_error_reports_last_engine_that_ran() {
+        let e = pick_error(vec![
+            att(Engine::AppleFm, ProviderError::Untranslated, true),
+            att(Engine::AppleTranslation, ProviderError::NotInstalled, false),
+            att(Engine::Mt(Provider::Deepl), ProviderError::Api { status: 403, message: "x".into() }, true),
+        ])
+        .unwrap();
+        assert_eq!(e.engine, Engine::Mt(Provider::Deepl));
+        assert!(e.user_message().contains("DeepL"));
+    }
+
+    #[test]
+    fn direction_is_resolved_once_from_local_detection() {
+        let mut s = Settings::default();
+        s.lang_mode = LangMode::Pairing;
+        s.my_lang = "zh-TW".into();
+        s.counterpart_lang = "en".into();
+        assert_eq!(resolve_direction(&s, "zh"), "en");
+        assert_eq!(resolve_direction(&s, "en"), "zh-TW");
+        assert_eq!(resolve_direction(&s, "ja"), "zh-TW");
+        s.lang_mode = LangMode::Fixed;
+        s.target_lang = "ja".into();
+        assert_eq!(resolve_direction(&s, "en"), "ja");
+    }
+
+    #[test]
+    fn engine_names_for_ui() {
+        assert_eq!(Engine::AppleFm.display_name(), "Apple AI");
+        assert_eq!(Engine::AppleTranslation.display_name(), "Apple 翻譯");
+        assert_eq!(Engine::Mt(Provider::Google).display_name(), "Google");
     }
 }

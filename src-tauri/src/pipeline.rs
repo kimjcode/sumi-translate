@@ -76,9 +76,13 @@ impl PipelineState {
     }
 }
 
-/// 快取鍵：把「決定路由結果的設定」納入（同一段文字在不同配對/目標下結果不同）。
-fn cache_key(provider: Provider, routing_sig: &str, text: &str) -> u64 {
+/// 引擎偏好（D14）。目前只有「自動」；設定頁可手動指定引擎後（計畫 2.1）改成讀設定。
+const ENGINE_PREF: &str = "auto";
+
+/// 快取鍵：把「決定路由結果的設定」納入（同一段文字在不同配對/目標/引擎偏好下結果不同）。
+fn cache_key(engine_pref: &str, provider: Provider, routing_sig: &str, text: &str) -> u64 {
     let mut h = DefaultHasher::new();
+    engine_pref.hash(&mut h);
     provider.hash(&mut h);
     routing_sig.hash(&mut h);
     text.hash(&mut h);
@@ -144,7 +148,7 @@ fn translate_and_show(app: &AppHandle, text: String, truncated: bool) {
     let state = app.state::<PipelineState>();
 
     let sig = routing_signature(&settings);
-    let key = cache_key(provider, &sig, &text);
+    let key = cache_key(ENGINE_PREF, provider, &sig, &text);
     if let Some(hit) = state.cache_get(key) {
         log::info!("cache hit, showing stored translation");
         show(
@@ -155,22 +159,15 @@ fn translate_and_show(app: &AppHandle, text: String, truncated: bool) {
                 detected_source: hit.detected_source,
                 truncated,
                 target_lang: hit.target_lang,
-                provider: provider.display_name().into(),
+                provider: hit.engine,
             },
         );
         return;
     }
 
-    // 取 API key（走記憶體快取，第一次才讀 Keychain）。沒 key 直接顯示提示，不進 loading。
-    let Some(api_key) = app.state::<SettingsState>().api_key(provider) else {
-        show(
-            app,
-            GlanceMsg::Error {
-                message: providers::ProviderError::MissingKey.user_message(provider),
-            },
-        );
-        return;
-    };
+    // 取 API key（走記憶體快取，第一次才讀 Keychain）。沒 key 也照樣先試 Apple 本機引擎（D14）；
+    // 都不能用時 router 回「尚未設定 key」。
+    let api_key = app.state::<SettingsState>().api_key(provider);
 
     // 配對模式下實際目標要等偵測才知道；loading 標籤先用「我的語言」作暫顯（過場用）。
     let loading_target = match settings.lang_mode {
@@ -183,7 +180,8 @@ fn translate_and_show(app: &AppHandle, text: String, truncated: bool) {
             original: text.clone(),
             truncated,
             target_lang: loading_target,
-            provider: provider.display_name().into(),
+            // 實際引擎要翻完才知道（D14）；loading 不顯示引擎。
+            provider: String::new(),
         },
     );
 
@@ -192,7 +190,7 @@ fn translate_and_show(app: &AppHandle, text: String, truncated: bool) {
     let app2 = app.clone();
 
     tauri::async_runtime::spawn(async move {
-        let outcome = run_translation(&settings, provider, &client, &api_key, &text).await;
+        let outcome = run_translation(&settings, provider, &client, api_key.as_deref(), &text).await;
         let state = app2.state::<PipelineState>();
         if state.request_seq.load(Ordering::SeqCst) != request_id {
             return; // 已有更新的觸發，丟棄這筆結果
@@ -220,7 +218,7 @@ fn translate_and_show(app: &AppHandle, text: String, truncated: bool) {
                         detected_source: routed.detected_source,
                         truncated,
                         target_lang: routed.target_lang,
-                        provider: provider.display_name().into(),
+                        provider: routed.engine,
                     },
                 );
                 glance::touch_idle(&app2);
@@ -240,15 +238,15 @@ async fn run_translation(
     settings: &Settings,
     provider: Provider,
     client: &reqwest::Client,
-    api_key: &str,
+    api_key: Option<&str>,
     text: &str,
 ) -> Result<Routed, String> {
-    // 診斷用：記 provider / 模式 / 字元數，不記內容（紅線）。
+    // 診斷用：記模式 / 字元數，不記內容（紅線）。引擎選擇的每一步由 router log。
     log::info!(
-        "translating via {} (mode={:?}, {} chars)",
-        provider.display_name(),
+        "translating (mode={:?}, {} chars, mt_key={})",
         settings.lang_mode,
-        text.chars().count()
+        text.chars().count(),
+        api_key.is_some()
     );
     let started = Instant::now();
     match router::translate_routed(settings, provider, api_key, client, text).await {
@@ -256,7 +254,7 @@ async fn run_translation(
             // 紅線：只 log 統計值，不 log 內容。
             log::info!(
                 "{} translated {} chars → {} in {}ms",
-                provider.display_name(),
+                routed.engine,
                 text.chars().count(),
                 routed.target_lang,
                 started.elapsed().as_millis()
@@ -265,11 +263,9 @@ async fn run_translation(
         }
         Err(e) => {
             log::warn!(
-                "{} translation failed after {}ms: {}",
-                provider.display_name(),
+                "translation failed after {}ms: {} via {}",
                 started.elapsed().as_millis(),
-                match &e {
-                    providers::ProviderError::MissingKey => "missing key".into(),
+                match &e.error {
                     providers::ProviderError::Network(msg) => format!("network error: {msg}"),
                     // API 錯誤訊息來自服務端回應（如「Invalid Value」），不含剪貼簿原文。
                     providers::ProviderError::Api { status, message } => {
@@ -277,9 +273,10 @@ async fn run_translation(
                     }
                     providers::ProviderError::Parse(msg) => format!("parse error: {msg}"),
                     other => other.log_code().into(),
-                }
+                },
+                e.engine.display_name()
             );
-            Err(e.user_message(provider))
+            Err(e.user_message())
         }
     }
 }
@@ -309,6 +306,7 @@ mod tests {
             text: marker.into(),
             detected_source: None,
             target_lang: "zh-TW".into(),
+            engine: "Google".into(),
         }
     }
 
@@ -381,29 +379,36 @@ mod tests {
 
     #[test]
     fn cache_key_is_deterministic() {
-        let a = cache_key(Provider::Google, "fixed:zh-TW", "hello");
-        let b = cache_key(Provider::Google, "fixed:zh-TW", "hello");
+        let a = cache_key("auto", Provider::Google, "fixed:zh-TW", "hello");
+        let b = cache_key("auto", Provider::Google, "fixed:zh-TW", "hello");
         assert_eq!(a, b);
     }
 
     #[test]
     fn cache_key_differs_by_provider() {
-        let g = cache_key(Provider::Google, "fixed:zh-TW", "hello");
-        let d = cache_key(Provider::Deepl, "fixed:zh-TW", "hello");
+        let g = cache_key("auto", Provider::Google, "fixed:zh-TW", "hello");
+        let d = cache_key("auto", Provider::Deepl, "fixed:zh-TW", "hello");
         assert_ne!(g, d, "不同 provider 同文字不應撞鍵");
     }
 
     #[test]
     fn cache_key_differs_by_routing_signature() {
-        let a = cache_key(Provider::Google, "fixed:zh-TW", "hello");
-        let b = cache_key(Provider::Google, "fixed:en", "hello");
+        let a = cache_key("auto", Provider::Google, "fixed:zh-TW", "hello");
+        let b = cache_key("auto", Provider::Google, "fixed:en", "hello");
         assert_ne!(a, b, "不同路由方向同文字不應撞鍵");
     }
 
     #[test]
+    fn cache_key_differs_by_engine_pref() {
+        let a = cache_key("auto", Provider::Google, "fixed:zh-TW", "hello");
+        let b = cache_key("apple-fm", Provider::Google, "fixed:zh-TW", "hello");
+        assert_ne!(a, b, "不同引擎偏好同文字不應撞鍵");
+    }
+
+    #[test]
     fn cache_key_differs_by_text() {
-        let a = cache_key(Provider::Google, "fixed:zh-TW", "hello");
-        let b = cache_key(Provider::Google, "fixed:zh-TW", "world");
+        let a = cache_key("auto", Provider::Google, "fixed:zh-TW", "hello");
+        let b = cache_key("auto", Provider::Google, "fixed:zh-TW", "world");
         assert_ne!(a, b);
     }
 
@@ -411,8 +416,8 @@ mod tests {
     fn cache_key_no_collision_from_field_boundary_shift() {
         // 易撞點：把分隔挪到相鄰欄位。sig+text 串接若無界線，
         // ("ab","c") 與 ("a","bc") 會撞。Hash 對各欄位分別 hash 應能區辨。
-        let a = cache_key(Provider::Google, "ab", "c");
-        let b = cache_key(Provider::Google, "a", "bc");
+        let a = cache_key("auto", Provider::Google, "ab", "c");
+        let b = cache_key("auto", Provider::Google, "a", "bc");
         assert_ne!(a, b, "欄位邊界位移不應產生碰撞");
     }
 

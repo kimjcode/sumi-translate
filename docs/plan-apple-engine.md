@@ -51,7 +51,7 @@
 |---|---|---|---|---|---|
 | 1.1 | Swift 橋接 | 搬移 `AppleTranslation.swift` 與 build.rs 的 SDK 偵測、編譯條件、weak link；Apple Translation session 依語言對快取重用；**所有等待都要有逾時** | `src-tauri/swift/`、`build.rs` | 中 | 完成（2026-12-11） |
 | 1.2 | Rust provider | `providers/apple_fm.rs`、`providers/apple_translation.rs` 實作和 MT 相同的介面；錯誤對應 `ProviderError`（NotInstalled、Unsupported、Unavailable、Timeout、Untranslated），使用者訊息用繁中、講清楚怎麼解 | `providers/` | 中 | 完成（2026-12-11） |
-| 1.3 | 引擎選擇器 | 每次翻譯前先查可用狀態（`SystemLanguageModel.availability`、`LanguageAvailability`），依上表順序退回；快取 key 納入引擎 | `router.rs`、`pipeline.rs` | 中 | 未開始 |
+| 1.3 | 引擎選擇器 | 每次翻譯前先查可用狀態（`SystemLanguageModel.availability`、`LanguageAvailability`），依上表順序退回；快取 key 納入引擎 | `router.rs`、`pipeline.rs` | 中 | 完成（2026-12-11） |
 | 1.4 | 逾時策略 | 依文字長度動態設定；模型卡住時快速換下一個（spike 是固定 15 秒，太長）；Glance 逾時且三層都失敗時顯示「再按一次 ⌘C 重試」 | `providers/`、`router.rs` | 小 | 未開始 |
 | 1.5 | 輸出檢查＋提示注入防線 | 裝置端模型與 Apple Translation **同時翻**，任一條成立就改顯示 Apple 譯文：①看起來沒翻（`looks_untranslated`）②原文數字（含國字＋點／月／日／號）沒全部出現在 AI 譯文 ③AI 譯文不到 Apple 的 0.6 倍 ④用詞重疊 Dice < 0.15（Apple 譯文 ≥20 字才比）。spike 實作：`fm_reject_reason`；驗證：中招 13/13 擋下、正常題組除長文外 0 誤判；Kim 實機 6 段全對。代價：同時跑讓等待平均多約 0.5 秒。**先驗證替代方案**「AI 譯文長度÷原文長度」（不跑 Apple、省 0.5 秒，只適用中英），用新樣本定門檻後再選 | `providers/apple_fm.rs`、`router.rs` | 中 | 未開始 |
 | 1.6 | 預熱 | 雙擊的第一下 ⌘C 就預熱，10 秒內最多一次；裝置端模型的 `prewarm` **必須帶與實際提示一致的 promptPrefix**（issues #22：不帶會讓模型照抄原文） | `monitor/`、`swift/` | 小 | 未開始 |

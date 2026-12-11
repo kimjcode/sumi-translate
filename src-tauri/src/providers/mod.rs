@@ -1,11 +1,9 @@
 //! 服務抽象層：MT / LLM(Gemini) / Dictionary 統一介面。
 //! 外部 API 呼叫只能在這個模組（CLAUDE.md 邊界規則）。
 
-#[allow(dead_code)] // 計畫 1.3 接入引擎選擇器後拿掉
+#[allow(dead_code)] // 預熱（1.6）、繁中後處理（1.9）接上後拿掉
 pub mod apple_ffi;
-#[allow(dead_code)]
 pub mod apple_fm;
-#[allow(dead_code)]
 pub mod apple_translation;
 pub mod dictionary;
 pub mod llm;
@@ -57,12 +55,8 @@ pub enum ProviderError {
 }
 
 impl ProviderError {
-    /// 給使用者看的訊息：說「怎麼了、怎麼解」（ui-spec 文案底線）。
-    pub fn user_message(&self, provider: Provider) -> String {
-        self.user_message_named(provider.display_name())
-    }
-
-    /// 同上，但服務名稱自帶（給 Gemini / Dictionary 等非 MT 服務用）。
+    /// 給使用者看的訊息：說「怎麼了、怎麼解」（ui-spec 文案底線）。服務名稱由呼叫端帶入
+    /// （MT 用 `Provider::display_name`，Apple 引擎與 Gemini 各用自己的名稱）。
     ///
     /// 友善化原則（缺口 B）：依**錯誤類型**轉成繁中訊息，講清楚「哪裡錯 + 怎麼辦」，
     /// 但**絕不露原始 API 錯誤字串、HTTP code、技術細節**。原始錯誤可能夾帶 URL / key，

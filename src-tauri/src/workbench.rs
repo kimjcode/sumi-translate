@@ -191,19 +191,16 @@ async fn run_mt(app: &AppHandle, text: String, truncated: bool) -> WbTranslation
     let settings = app.state::<SettingsState>();
     let snapshot = settings.snapshot();
     let provider = snapshot.provider;
-    let Some(api_key) = settings.api_key(provider) else {
-        return WbTranslation::Error {
-            message: providers::ProviderError::MissingKey.user_message(provider),
-        };
-    };
+    // 沒 key 也先試 Apple 本機引擎（D14，與 Glance 一致）。
+    let api_key = settings.api_key(provider);
     let client = app.state::<WorkbenchState>().dict_client.clone();
-    // 走路由層：配對模式會自動解析方向（與 Glance 一致）。
-    match crate::router::translate_routed(&snapshot, provider, &api_key, &client, &text).await {
+    // 走路由層：配對模式會自動解析方向、依 D14 選引擎（與 Glance 一致）。
+    match crate::router::translate_routed(&snapshot, provider, api_key.as_deref(), &client, &text).await {
         Ok(routed) => {
             log::info!(
                 "workbench re-translated {} chars via {} → {}",
                 text.chars().count(),
-                provider.display_name(),
+                routed.engine,
                 routed.target_lang
             );
             WbTranslation::Ok {
@@ -214,7 +211,7 @@ async fn run_mt(app: &AppHandle, text: String, truncated: bool) -> WbTranslation
             }
         }
         Err(e) => WbTranslation::Error {
-            message: e.user_message(provider),
+            message: e.user_message(),
         },
     }
 }

@@ -54,19 +54,6 @@ pub fn translate_blocking(
     })
 }
 
-/// 非同步版：在 blocking 執行緒等，不卡 async runtime。
-pub async fn translate(
-    src: &str,
-    tgt: &str,
-    text: &str,
-    limit: Duration,
-) -> Result<Translation, ProviderError> {
-    let (s, t, x) = (src.to_string(), tgt.to_string(), text.to_string());
-    tauri::async_runtime::spawn_blocking(move || translate_blocking(&s, &t, &x, limit))
-        .await
-        .unwrap_or(Err(ProviderError::Unavailable("join")))
-}
-
 fn base(code: &str) -> &str {
     code.split(['-', '_']).next().unwrap_or(code)
 }
