@@ -60,6 +60,7 @@
 - **逾時**：spike 固定 15 秒太長；正式版每次先查 `SystemLanguageModel.availability`，依長度設逾時（計畫 1.4）。
 - **繁中**：全量 Hans→Hant 會把 沉→沈、采→採 等 44 字改錯；只轉 Big5 常用字（A440–C67E）以外的字。
 - **數字比對**的邊界：「一點」（一點點）、「一時」不是時間；`3:00 PM`↔`下午3點` 要相等（0 不比）；千分位逗號；國字數字到 9999；英文 one–twelve 與月份。spike 單元測試 `injection_guard_tests` 可直接搬。
+- **模型共用與限速**（Apple 開發者論壇整理，主控核對，2026-12-12）：裝置端模型全系統共用、一次只處理一個請求；Glance 不搶焦點，系統視角永遠是「背景」程序，**用電池＋背景最容易被限速**（spike 150 次探測與 Kim 實測都在插電，電池還沒測）。對應做法：一律 `respond` 不用 `streamResponse`；`apple_ffi::fm_translate` 同一時間只放一個請求（逾時後仍在背景跑的也算，Swift 回呼回來才放開），第二個回 `Busy` 直接改走 Apple Translation；**被限速時可能被報成 guardrailViolation**，所以 guardrail／rateLimited／busy 都當「這次不可用」、不重試，log 記 `guardrail_or_rate_limited`、使用者訊息只說「暫時無法使用，請稍後再試」，不斷定內容被擋；模型逾時下限放寬到 6 秒（系統功能可能插隊）。注入防線同時跑的是 Apple Translation，不在同一佇列。
 - **Cargo.lock** 把 `time` 釘在 0.3.47，升級依賴勿拉回 0.3.48。
 - 每次重新打包，ad-hoc 簽章會變，Kim 要在「輔助使用」先 − 再 ＋ Sumi。
 
@@ -104,3 +105,4 @@
 - 2026-12-12：打包驗證：`npm ci`＋`tsc --noEmit`＋`npm test`（20）綠；`npm run tauri build -- --bundles app` 成功。過程中發現 issues #23：`minimumSystemVersion: 12.0` 會讓 proc-macro 載入失敗，改用 `src-tauri/Info.plist` 的 `LSMinimumSystemVersion`（決策 D 的實作位置因此從 tauri.conf.json 改成 Info.plist）。切換時記得 `(cd src-tauri && cargo clean --release)`。
 - 2026-12-12：**第一階段 10 項全部完成**（`cargo test --lib` 118 綠＋實機 live 2 綠、前端 tsc／20 測試綠、.app 打包成功）。待 Kim：① CLAUDE.md 條文（開發 session 被權限擋下）② 1.5 防線選擇（建議維持同時翻＋比對）③ 決策 C 的獨立測例複驗 ④ App 內手動整合測試（Apple Translation 只能在 App 內驗）。可接著做：逾時後取消 Swift 端生成（1.4 未做）、「項目→專案」歧義、第二階段 2.1／2.3。
 - 2026-12-12：**裝置端模型呼叫時間（給 research-guard-alt 判斷計時是否被干擾）**：2026-12-11 約 23:20–23:50 零星 live 測試（每次 2–5 秒、共約 10 次呼叫）；**23:57–23:59 連續約 50 次**（模型＋Apple Translation 同時跑，長度比驗證）。之後本 session 未再呼叫。主控說明 `private/out/guard-alt/` 是留出考題、不該使用；本 session 已跑過但未用它調門檻或邏輯（數字比對修正來自自寫樣本 N19）。1.5 維持同時翻＋比對，等研究結果與 Kim 選定。之後若要大量呼叫模型，集中一次跑並在此記時間。
+- 2026-12-12：依主控轉來的模型共用／限速注意點調整 1.2／1.4（見「易錯點」）：guardrail 當作可能是限速、訊息不斷定原因；模型同時只一個請求（`Busy`）；模型逾時改 6 秒＋15 ms／字（6–15 秒）。119 綠；為了不干擾 research-guard-alt 計時，這次沒跑實機模型測試。**電池＋背景的限速行為尚未實測**，列入手動整合測試。

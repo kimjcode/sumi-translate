@@ -90,9 +90,12 @@ impl ProviderError {
                 "{name}的語言包還沒下載 — 到「系統設定 › 一般 › 語言與地區 › 翻譯語言」下載"
             ),
             ProviderError::Unsupported => format!("{name}不支援這個語言組合"),
-            ProviderError::Unavailable(_) => format!(
+            // 使用者能自己解的：Apple Intelligence 沒開、模型還沒下載完。
+            ProviderError::Unavailable("apple_intelligence_off" | "model_not_ready") => format!(
                 "{name}目前無法使用 — 請確認 Apple Intelligence 已開啟且模型已下載完成"
             ),
+            // 其餘（限速、安全過濾、忙碌等）：不斷定原因——被限速時也可能報成安全過濾。
+            ProviderError::Unavailable(_) => format!("{name}暫時無法使用 — 請稍後再試"),
             ProviderError::Timeout => format!("{name}回應逾時 — 再按一次 ⌘C 重試"),
             ProviderError::Untranslated => format!("{name}沒有產生譯文 — 再按一次 ⌘C 重試"),
         }
@@ -239,6 +242,12 @@ mod tests {
         assert!(ProviderError::NotInstalled.user_message_named(name).contains("系統設定"));
         assert!(ProviderError::Timeout.user_message_named(name).contains("⌘C"));
         assert_eq!(ProviderError::Unavailable("guardrail").log_code(), "guardrail");
+        // 限速／安全過濾不斷定是內容被擋，也不叫使用者去開 Apple Intelligence
+        for code in ["guardrail_or_rate_limited", "rate_limited", "busy"] {
+            let m = ProviderError::Unavailable(code).user_message_named(name);
+            assert!(m.contains("稍後再試") && !m.contains("Apple Intelligence") && !m.contains("內容"), "{m}");
+        }
+        assert!(ProviderError::Unavailable("apple_intelligence_off").user_message_named(name).contains("Apple Intelligence"));
     }
 
     #[test]

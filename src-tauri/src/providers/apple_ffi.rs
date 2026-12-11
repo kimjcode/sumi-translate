@@ -5,6 +5,7 @@
 //! 執行緒：等待用 `recv_timeout`，**不可在主執行緒呼叫**（Apple Translation 在主執行緒同步等會死鎖）。
 
 use std::ffi::{c_char, c_void, CStr, CString};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -48,6 +49,8 @@ pub enum BridgeError {
     UnsupportedLanguage,
     /// 等待超過上限。Swift 端的工作可能還在背景跑，晚到的回呼會被安全丟棄。
     Timeout,
+    /// Sumi 已有一個裝置端模型請求在跑（含逾時後仍在背景跑的）；不平行送第二個。
+    Busy,
     Other,
 }
 
@@ -75,10 +78,12 @@ impl BridgeError {
             BridgeError::OsTooOld => "os_too_old",
             BridgeError::ModelUnavailable => "model_unavailable",
             BridgeError::RateLimited => "rate_limited",
-            BridgeError::Guardrail => "guardrail",
+            // 被限速時系統也可能報成安全過濾，log 不斷定是內容被擋。
+            BridgeError::Guardrail => "guardrail_or_rate_limited",
             BridgeError::ContextExceeded => "context_exceeded",
             BridgeError::UnsupportedLanguage => "unsupported_language",
             BridgeError::Timeout => "timeout",
+            BridgeError::Busy => "busy",
             BridgeError::Other => "other",
         }
     }
@@ -152,10 +157,22 @@ pub fn translate(src: &str, tgt: &str, text: &str, limit: Duration) -> Result<St
     })
 }
 
-/// 裝置端模型翻譯，最多等 `limit`。`tgt` 例："zh-TW"、"en"。
+/// 裝置端模型同時只允許一個請求（模型全系統共用、一次只處理一個；平行送只會互相排隊、更容易被限速）。
+/// Swift 回呼真正回來時才放開——逾時後仍在背景跑的請求也算佔用。
+static FM_BUSY: AtomicBool = AtomicBool::new(false);
+
+/// 裝置端模型翻譯，最多等 `limit`。`tgt` 例："zh-TW"、"en"。已有請求在跑 → `Busy`（不排隊）。
 pub fn fm_translate(tgt: &str, text: &str, limit: Duration) -> Result<String, BridgeError> {
+    if FM_BUSY.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return Err(BridgeError::Busy);
+    }
     let (t, x) = (cstr(tgt), cstr(text));
-    wait_reply(limit, |ctx| unsafe { sumi_fm_translate(t.as_ptr(), x.as_ptr(), ctx, on_done) })
+    wait_reply(limit, |ctx| unsafe { sumi_fm_translate(t.as_ptr(), x.as_ptr(), ctx, on_fm_done) })
+}
+
+extern "C" fn on_fm_done(ctx: *mut c_void, code: i32, msg: *const c_char) {
+    FM_BUSY.store(false, Ordering::Release);
+    on_done(ctx, code, msg);
 }
 
 /// 預熱裝置端模型（非同步，立即返回）。Swift 端一定帶 promptPrefix（issues #22）。
@@ -278,6 +295,17 @@ mod tests {
         // 模擬 Swift 晚到的回呼：釋放 ctx、送出失敗被忽略。
         let ctx = leaked.lock().unwrap().take().unwrap() as *mut c_void;
         on_done(ctx, 0, std::ptr::null());
+    }
+
+    #[test]
+    fn only_one_model_request_at_a_time() {
+        // 模擬一個請求在跑（含逾時後仍在背景的）：第二個直接 Busy，不呼叫 Swift。
+        FM_BUSY.store(true, Ordering::Release);
+        assert_eq!(fm_translate("zh-TW", "hello", Duration::from_millis(1)), Err(BridgeError::Busy));
+        // Swift 回呼回來才放開。
+        let r = wait_reply(Duration::from_secs(1), |ctx| on_fm_done(ctx, 7, std::ptr::null()));
+        assert_eq!(r, Err(BridgeError::Guardrail));
+        assert!(!FM_BUSY.load(Ordering::Acquire));
     }
 
     #[test]

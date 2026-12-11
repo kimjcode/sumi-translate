@@ -60,10 +60,12 @@ pub(crate) fn from_bridge(e: BridgeError) -> ProviderError {
             ProviderError::Unsupported
         }
         BridgeError::Timeout => ProviderError::Timeout,
+        // 限速、安全過濾（限速時也可能報成這個）、忙碌：都當「這次不可用」，直接換下一層，不重試。
         BridgeError::ModelUnavailable
         | BridgeError::RateLimited
         | BridgeError::Guardrail
         | BridgeError::ContextExceeded
+        | BridgeError::Busy
         | BridgeError::Other => ProviderError::Unavailable(e.code()),
     }
 }
