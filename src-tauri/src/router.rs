@@ -273,12 +273,18 @@ pub fn resolve_direction(settings: &Settings, src: &str) -> String {
     }
 }
 
-/// 等待上限（計畫 1.4 改成依長度動態設定）。
-fn engine_timeout(engine: Engine) -> std::time::Duration {
-    match engine {
-        Engine::AppleFm => std::time::Duration::from_secs(15),
-        _ => std::time::Duration::from_secs(10),
-    }
+/// 等待上限（計畫 1.4）：依字數動態設定，卡住就快點換下一層。
+/// 依據 spike 實測：裝置端模型每字約 6–10 ms、一段 150–300 字約 1.5–2.5 秒；
+/// Apple Translation highFidelity 一段約 1.2–1.5 秒，閒置後第一次較慢。
+/// 公式＝起始＋每字預算，夾在上下限之間（約留 2 倍餘裕）。MT 的上限在 reqwest client（10 秒）。
+pub fn engine_timeout(engine: Engine, chars: usize) -> std::time::Duration {
+    let (base_ms, per_char_ms, min_ms, max_ms) = match engine {
+        Engine::AppleFm => (3_000, 15, 4_000, 15_000),
+        Engine::AppleTranslation => (3_000, 5, 4_000, 10_000),
+        Engine::Mt(_) => (10_000, 0, 10_000, 10_000),
+    };
+    let ms = (base_ms + per_char_ms * chars as u64).clamp(min_ms, max_ms);
+    std::time::Duration::from_millis(ms)
 }
 
 /// Apple 兩層的實際呼叫（抽成 trait，單元測試可換成假的）。
@@ -304,7 +310,7 @@ impl AppleBackend for SystemApple {
 
     fn run(&self, engine: Engine, src: &str, tgt: &str, text: &str) -> Result<providers::Translation, ProviderError> {
         use providers::{apple_fm, apple_translation};
-        let limit = engine_timeout(engine);
+        let limit = engine_timeout(engine, text.chars().count());
         match engine {
             Engine::AppleFm => apple_fm::translate_blocking(src, tgt, text, limit),
             Engine::AppleTranslation => apple_translation::translate_blocking(src, tgt, text, limit),
@@ -727,5 +733,25 @@ mod tests {
         assert_eq!(Engine::AppleFm.display_name(), "Apple AI");
         assert_eq!(Engine::AppleTranslation.display_name(), "Apple 翻譯");
         assert_eq!(Engine::Mt(Provider::Google).display_name(), "Google");
+    }
+
+    // ---- 逾時（計畫 1.4）----
+
+    #[test]
+    fn timeouts_scale_with_length_and_stay_bounded() {
+        use std::time::Duration;
+        let fm = |n| engine_timeout(Engine::AppleFm, n);
+        let at = |n| engine_timeout(Engine::AppleTranslation, n);
+        // 短句不用等到 spike 的固定 15 秒
+        assert_eq!(fm(20), Duration::from_millis(4_000));
+        assert_eq!(at(20), Duration::from_millis(4_000));
+        // 一般段落（300 字）：裝置端模型實測約 2.5 秒內，上限約 3 倍
+        assert_eq!(fm(300), Duration::from_millis(7_500));
+        assert_eq!(at(300), Duration::from_millis(4_500));
+        // 越長越久，但有上限
+        assert!(fm(600) > fm(300));
+        assert_eq!(fm(5_000), Duration::from_secs(15));
+        assert_eq!(at(5_000), Duration::from_secs(10));
+        assert_eq!(engine_timeout(Engine::Mt(Provider::Google), 100), Duration::from_secs(10));
     }
 }
