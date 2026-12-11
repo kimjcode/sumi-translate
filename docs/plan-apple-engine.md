@@ -1,98 +1,157 @@
-# 實作規劃：Apple 內建翻譯引擎正式版（草稿，待 Kim 核准）
+# 實作規劃：Apple 本機引擎正式版（草稿，待 Kim 核准）
 
-**狀態：** 規劃，還沒開工。前提是 spike 最終結論為 Go 或有條件 Go。
-**依據：** `docs/spike-apple-translation.md`（Q1–Q5、通過標準）、`spike/apple-translation/private/positioning.md` 和 `competitors.md`（同類工具做法）。
-**範圍：** 讓 macOS 26.4 以上的使用者裝好就能翻，不需要任何 key。Google／DeepL 保留為品質升級選項。macOS 26.4 以下照舊走 MT＋key。
+**狀態：** 規劃，還沒開工。
+**改版：** 2026-12-11 第二版。第一版（2026-12-10）只有 Apple Translation；spike 後續驗證了 Apple 裝置端語言模型（Foundation Models）品質更好，本版改成三層引擎。第一版內容仍適用的部分已併入（決策 B／C／D／F／G、任務 T1–T9、效能 P1–P7、驗證、簽章範圍）。
+**Kim 已拍板（2026-12-11）：** 維持**單一 App**，執行時依機器能力自動選引擎，不另做「AI 模型版」。
+**依據：** `docs/spike-apple-translation.md`（盲評、延遲、背景限速、多語查字、延伸研究）、`docs/spike-apple-translation-handoff.md` 第六節（D14 與 CLAUDE.md 草稿）、`docs/issues.md` #22。
+**分支：** 從 master 開 `feature/apple-engine`。spike 程式碼只當參考，逐段搬移整理，**不併 spike 分支**：bench、自測、探測模式、spike 版號都不帶過去。
 
 ---
 
-## 一、開工前要 Kim 核准的決策
+## 引擎選擇規則（D14 草稿）
 
-這些都牽涉 CLAUDE.md 或 decisions.md 已鎖定的內容，依規則要先問。
+| 機器狀況 | Glance／Workbench 引擎順序 |
+|---|---|
+| macOS 26+、M1+、已開 Apple Intelligence | Apple 裝置端模型 → Apple Translation → Google／DeepL |
+| macOS 26.4+、沒開 Apple Intelligence | Apple Translation → Google／DeepL |
+| 更舊的 macOS | Google／DeepL（需 key，現況） |
 
-| # | 決策 | 我的建議 | 動到哪裡 |
+設定頁顯示目前引擎，使用者可手動指定（例如有 key 的人固定用 Google）。
+
+| spike 數據（第三輪 40 題盲評、主控評分） | 可接受 | 一段約 150–300 字 |
+|---|---|---|
+| Google | 95% | 快 |
+| Apple 裝置端模型 | 88% | 約 1.5–2.5 秒 |
+| Apple Translation highFidelity | 73% | 約 1.2–1.5 秒 |
+
+---
+
+## 零、開工前要 Kim 核准的決策
+
+牽涉 CLAUDE.md 或 decisions.md 已鎖定的內容，依規則要先問。
+
+| # | 決策 | 建議 | 動到哪裡 | 狀態 |
+|---|---|---|---|---|
+| 0.1 | CLAUDE.md「Glance 不打 LLM」改成「Glance 不打雲端 LLM；本機裝置端模型可用，但要有逾時與退回 Apple Translation」 | 照建議 | CLAUDE.md「架構不可塌陷的設計」 | 待核准 |
+| 0.2 | D14：三層引擎（上表）寫入 decisions.md | 草稿在交接文件第六節 | D1、D6 | 待核准 |
+| 0.3 | 打包 OpenCC 台灣詞彙表（TWPhrases，Apache-2.0，18 KB；離線實驗修好 42 處、換錯 6 處） | 同意，並拿掉「打開」「消息」等一般詞 | 新資料檔 | 待同意 |
+| 0.4 | 資安審查（提示注入）結論與緩解 | 等審查報告 | — | 審查中 |
+| B | 新增 Swift 原始碼（build.rs 用 `xcrun swiftc` 編成 static lib，weak link Translation／FoundationModels），不加 Swift 套件 | 沿用 spike 做法 | CLAUDE.md「技術選型」（不用純 Swift → 允許 Swift 橋接） | 待核准 |
+| C | 來源語言改在本機判斷：假名→日、韓文字母→韓、漢字→語法骨架規則（zh／en）、拉丁字母 ≥15 字→NaturalLanguage（信心 ≥0.8）、其餘→en；配對模式「先判斷、只翻一次」 | spike 實測日韓法德西都正確；正式採用前用 Kim 提供的獨立測例再驗一次 | D6 | 待核准 |
+| D | App 最低系統版本 10.13 → 12.0（Swift Concurrency runtime） | 照建議 | `tauri.conf.json`、README | 待核准 |
+| F | 繁中後處理：只轉 Big5 常用字以外的字（全量 Hans-Hant 會把沉→沈、采→採等 44 字改錯），再套 0.3 的詞彙表 | 照建議 | 新決策 | 待核准 |
+| G | 「送出前過濾機密」在本機引擎也照樣套用 | 照樣套用，紅線不分引擎 | 不變 | 待核准 |
+
+---
+
+## 一、核心引擎（第一階段）
+
+| # | 任務 | 說明 | 主要檔案 | 量 |
+|---|---|---|---|---|
+| 1.1 | Swift 橋接 | 搬移 `AppleTranslation.swift` 與 build.rs 的 SDK 偵測、編譯條件、weak link；Apple Translation session 依語言對快取重用；**所有等待都要有逾時** | `src-tauri/swift/`、`build.rs` | 中 |
+| 1.2 | Rust provider | `providers/apple_fm.rs`、`providers/apple_translation.rs` 實作和 MT 相同的介面；錯誤對應 `ProviderError`（NotInstalled、Unsupported、Unavailable、Timeout、Untranslated），使用者訊息用繁中、講清楚怎麼解 | `providers/` | 中 |
+| 1.3 | 引擎選擇器 | 每次翻譯前先查可用狀態（`SystemLanguageModel.availability`、`LanguageAvailability`），依上表順序退回；快取 key 納入引擎 | `router.rs`、`pipeline.rs` | 中 |
+| 1.4 | 逾時策略 | 依文字長度動態設定；模型卡住時快速換下一個（spike 是固定 15 秒，太長）；Glance 逾時且三層都失敗時顯示「再按一次 ⌘C 重試」 | `providers/`、`router.rs` | 小 |
+| 1.5 | 輸出檢查 | `looks_untranslated`（輸出空白、等於原文、目標語言文字比例過低 → 換下一層）；依資安審查加強 | `providers/apple_fm.rs` | 小 |
+| 1.6 | 預熱 | 雙擊的第一下 ⌘C 就預熱，10 秒內最多一次；裝置端模型的 `prewarm` **必須帶與實際提示一致的 promptPrefix**（issues #22：不帶會讓模型照抄原文） | `monitor/`、`swift/` | 小 |
+| 1.7 | 長文切段 | 裝置端模型 context 有限（macOS 26 約 4K、27 約 8K tokens），超過就依段落切或改走 Apple Translation | `providers/apple_fm.rs` | 中 |
+| 1.8 | 語言判斷 | 決策 C 的純函式 `detect_source(text)`，附單元測試（spike 已有 20 個邊界測例與日韓測例） | `router.rs` | 小 |
+| 1.9 | 繁中後處理 | 決策 F：Big5 閘門＋台灣詞彙表；44 個歧義字和「超时→超時」寫成單元測試 | Swift／Rust 純函式 | 小 |
+| 1.10 | 提示與安全過濾設定 | 裝置端模型用 `permissiveContentTransformations`（預設過濾會誤擋無害句子）、greedy、每次新 session、只用純文字輸出（結構化輸出即使寬鬆仍會誤擋） | `swift/` | 小 |
+
+順序：1.1 → 1.2 → 1.8 → 1.3 → 1.4 → 1.5 → 1.6 → 1.10 → 1.9 → 1.7。1.8、1.9 是純邏輯，可以先寫測試。
+
+---
+
+## 二、介面與引導（第二階段）
+
+| # | 任務 | 說明 | 主要檔案 |
 |---|---|---|---|
-| A | 預設引擎：26.4 以上預設 Apple，以下維持 Google／DeepL | 照建議 | D1、CLAUDE.md「技術選型」第 14、16 行 |
-| B | 新增 Swift 原始碼（build.rs 用 `xcrun swiftc` 編成 static lib，weak link Translation.framework），不加 Swift 套件 | 沿用 spike 做法 | CLAUDE.md「技術選型」（不用純 Swift → 允許 Swift 橋接） |
-| C | 來源語言改在本機判斷，不再靠 MT 回傳的 `detected_source` | 「語法骨架」規則（20 段樣本和 20 個邊界測例都 0 錯；另外兩種規則在邊界測例錯 4–5 個，見 spike 報告 Q1）。正式採用前要再用 Kim 提供的獨立測例驗一次 | D6 |
-| D | App 最低系統版本 10.13 → 12.0（Swift Concurrency runtime） | 照建議 | `tauri.conf.json`、README |
-| E | Glance 用哪個模式（lowLatency／highFidelity） | **等盲評**：品質差不多就選 lowLatency | 新決策 |
-| F | 繁中後處理：全量 Hans-Hant、只轉 Big5 常用字以外的字，或詞彙層級（OpenCC，屬於新依賴） | **只轉 Big5 常用字以外的字**：全量做法會把 44 個常用字改錯（沉→沈、采→採、干→乾），這個做法不會轉錯；代價是「后台」這類常用字裡的簡體字形修不到（見 spike 報告 Q4） | 新決策 |
-| G | 「送出前過濾機密」在本機引擎也照樣套用 | 照樣套用，行為一致、紅線不分引擎 | 不變 |
+| 2.1 | 設定頁 | 「翻譯引擎：自動（推薦）／Apple AI 模型／Apple 翻譯／Google／DeepL」；顯示目前實際使用的引擎、Apple Intelligence 狀態與語言包狀態，未就緒時引導開啟或下載 | `SettingsView.tsx`、`settings.rs` |
+| 2.2 | 新使用者引導 | 權限 → 偵測可用引擎 → 必要時下載語言包 → 當場試翻一次；key 改成「想要更好品質」的升級選項 | 引導頁 |
+| 2.3 | Glance | 維持譯完後整段一次顯示（Kim 偏好，2026-12-11）；是否標示「AI 譯文」依資安審查 | `src/glance/` |
+| 2.4 | 語言包下載 | Glance 遇到 NotInstalled **不跳任何 UI**，只顯示訊息並退回；下載只在引導頁和設定頁，做法是自己的 NSPanel 掛 `.translationTask` 呼叫 `prepareTranslation()` | `swift/`、`SettingsView.tsx` |
 
 ---
 
-## 二、任務拆分
+## 三、Workbench AI 功能（第三階段，加值）
 
-從 master 開 `feature/apple-engine`。spike 程式碼只當參考，逐段搬移整理，**不併 spike 分支**：bench、自測、spike 版號都不帶過去。
-
-| # | 任務 | 主要檔案 | 量 |
+| # | 任務 | spike 實測 | 備註 |
 |---|---|---|---|
-| T1 | **Swift 橋接**：搬移 `AppleTranslation.swift` 和 build.rs 的 SDK 偵測與編譯條件；session 依語言對快取重用；**所有等待都要有逾時** | `src-tauri/swift/`、`build.rs` | 中 |
-| T2 | **Rust provider**：新增 `providers/apple.rs`，實作和 MT 相同的介面；把錯誤對應成 `ProviderError`（NotInstalled、Unsupported、Timeout），使用者訊息用繁中、講清楚「怎麼了、怎麼解」 | `providers/mod.rs`、`apple.rs` | 中 |
-| T3 | **語言判斷**：新增純函式 `detect_direction(text)`，用「語法骨架」規則決定方向（`spike/apple-translation/dir_rules.py` 是參考實作）；router 的配對模式改成「先判斷、只翻一次」（順便解掉現在中文來源要呼叫兩次 API 的問題） | `router.rs` | 中 |
-| T4 | **Router／pipeline**：Apple 可用時不需要 key；不可用時退回 MT（有 key）或給出明確訊息；快取 key 納入引擎 | `router.rs`、`pipeline.rs` | 中 |
-| T5 | **繁中後處理**：逐字判斷，Big5 常用字（A440–C67E）保留原字，其他字才套 Hans-Hant；44 個歧義字和「超时→超時」都要寫成單元測試 | Swift 端純函式 | 小 |
-| T6 | **語言包**：用 `LanguageAvailability` 偵測。Glance 遇到 NotInstalled **不跳任何 UI**，只顯示訊息並退回 MT；下載只在引導頁和設定頁進行，做法是開一個自己的 NSPanel 掛 `.translationTask`，呼叫 `prepareTranslation()`（Mimi 的做法，MIT） | `swift/`、`SettingsView.tsx` | 中 |
-| T7 | **引擎選擇與引導**：設定頁加「翻譯引擎：Apple（免 key、本機）／Google／DeepL」；第一次啟動的引導改成：權限 → 偵測 Apple 是否可用 → 必要時下載語言包 → 當場試翻一次 | `SettingsView.tsx`、`settings.rs` | 中 |
-| T8 | **文件**：decisions.md 新條目、CLAUDE.md 修改、README 中英文版（「26.4 以上免 key、本機翻譯」）、PRD | `docs/` | 小 |
-| T9 | **CI**：確認 runner SDK ≥ 26.4、檢查 weak link、release 流程不變 | `.github/workflows/` | 小 |
-
-順序：T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9。T3、T5 是純邏輯，可以先寫測試。
+| 3.1 | 自訂術語表 | 程式先找出原文中出現的詞條、只把那幾條寫進指令：16/16 套用，未變慢；tool calling 只有 4/8 且慢一倍 | — |
+| 3.2 | 多語單字查詢（日韓法德西） | 系統資料（NaturalLanguage 原形／詞性、日文讀音用 `CFStringTokenizer`）＋整句 Apple Translation 譯文當參考＋模型挑意思：46/55（84%） | 前端斷詞改用 `Intl.Segmenter`（點字規則現在只認 A–Z）；卡片標「AI 推測」；模型給的讀音不可信 |
+| 3.3 | 慣用語處理 | 四種做法都照字面翻錯（顔が広い、발이 넓다、tomar el pelo） | 需另外設計 |
+| 3.4 | 回覆草稿（中文想法→英文） | 6/6 正確，約 1.4 秒；中文回譯要另外呼叫 | — |
+| 3.5 | Workbench LLM：Gemini／裝置端模型二選一 | — | 沒有 Gemini key 的人也能用 |
+| 3.6 | 開放字典（krdict 韓→中等） | — | 授權 share-alike，需 Kim 決定 |
 
 ---
 
-## 三、效能改善
-
-目標依通過標準：熱翻中位數 <800ms、閒置後第一次 <1.5s，而且不讓 translationd 常駐吃記憶體。
+## 四、效能
 
 | # | 改善 | 預期效果 | 依據 |
 |---|---|---|---|
-| P1 | **session 依語言對快取重用**，不要每次都新建 | 省下建 session 的固定開銷 | spike 熱路徑和新 session 差距小，但 Glance 是 App 內長駐，值得重用 |
-| P2 | **雙擊的第一下 ⌘C 就預熱**：偵測到第一下時，對快取的 session 丟一個空字串或固定短字（不讀剪貼簿），第二下到的時候模型已經醒了 | 把閒置後的冷啟動藏進雙擊間隔（約 300ms） | 閒置後第一次 high 1086ms，大部分是喚醒 |
-| P3 | **不做常駐保持喚醒**（只在使用者動作時預熱） | 避免 translationd 一直維持約 270MB | 方案 C、RSS 數據 |
-| P4 | **Glance 和 Workbench 分模式**：Glance 用 lowLatency，Workbench 停止輸入後的重翻用 highFidelity（要等盲評確認品質差距） | Glance 穩定 <200ms；Workbench 品質優先 | Q3：lowLatency 20/20 <800ms |
-| P5 | **只翻一次**：本機先判斷方向，取代「先翻成繁中、發現是中文再翻英文」 | 中文來源的延遲減半（MT 路徑也一起受惠） | `router.rs:81-85` |
-| P6 | **逾時與退路**：Glance 等 Apple 最多 2 秒，逾時且有 MT key 就改走 MT，沒有 key 就顯示「本機翻譯沒有回應，再按一次 ⌘C 重試」 | 不會卡住（SwiftyCrow 記錄過閒置後可能永遠不回） | 同類工具調查第 1 點 |
-| P7 | **結果快取**沿用現有 `cache_key`，加入引擎與模式 | 重複複製同一段時立即顯示 | 現有 pipeline |
+| 4.1 | Workbench／設定視窗改為需要時才建立 | 【推估】省 30–55 MB | 架構研究：三個 WebView 啟動就建立，佔 Sumi 記憶體 67–72% |
+| 4.2 | 第一下 ⌘C 預熱（見 1.6） | 隔一段時間沒用的第一次約省 0.4 秒（未在 App 內量化） | 探測：間隔 15 秒短句 0.71 秒 vs 連發 0.30 秒 |
+| 4.3 | 不做常駐保持喚醒 | 避免 translationd／模型行程一直佔記憶體（各約 210–290 MB） | 架構研究 |
+| 4.4 | 只翻一次（本機先判斷方向） | 中文來源的延遲減半，MT 路徑也受惠 | `router.rs` 配對模式 |
+| 4.5 | 結果快取加入引擎 | 重複複製同一段立即顯示 | 現有 pipeline |
 
 ---
 
-## 四、驗證（每項都要有可重現的證據）
+## 五、驗證（每項都要有可重現的證據）
 
 **自動（`cargo test --lib`、`npm test`）**
-- 方向判斷：20 段樣本的期望方向（只用段號和期望值當測資，**不把樣本內容寫進 repo**），另外自擬 30 個以上的公開測例：短詞、中夾英、英夾中、日文漢字、數字和符號。
-- 繁中後處理：44 個常用歧義字不得被改；沉浸、風采、彷彿、挽回、干擾、范先生 要維持原樣；超时、确认、体验 要修成繁體。
-- Router：Apple 可用／不可用／NotInstalled／Timeout × 有 key／沒有 key 的組合，退路都要正確。
+- 方向判斷：20 個邊界測例＋日韓等文字系統測例＋自擬 30 個以上公開測例（**不把私有樣本內容寫進 repo**）。
+- 繁中後處理：44 個歧義字不得被改；超时、确认、体验 要修成繁體；詞彙表換錯清單（打開、消息）要有測例。
+- `looks_untranslated`：照抄、換成原語言、空白、正常譯文、只有數字。
+- 引擎選擇：三層 × 可用／不可用／逾時／沒翻 × 有 key／沒 key 的組合，退路都正確。
 - 錯誤訊息：使用者看到的文字不含原始錯誤字串。
 
-**手動整合（打包好的 .app，log 只記毫秒數和狀態）**
-- 熱翻：20 段的中位數和 P90，兩種模式各量一次。
-- 閒置 30 分鐘後第一次（加上 P2 預熱前後對照）。
-- 記憶體：依檢查點 0 定案的上限。
-- 移除繁中語言包：Glance 不跳 UI、退路正確；從設定頁下載後恢復。
-- 模擬 26.4 以下（強制旗標）：自動走 MT 路徑，設定頁說明清楚。
+**手動整合（打包好的 .app，log 只記毫秒數、字數與狀態）**
+- 延遲：一般段落的中位數與 P90；閒置 30 分鐘後第一次（預熱前後對照）。
+- 背景呼叫不被限速（spike：150 次 0 限速），再加長時間使用。
+- 關掉 Apple Intelligence、移除語言包：Glance 不跳 UI、退路正確；從設定頁恢復。
+- 模擬 26.4 以下（強制旗標）並**在真正的舊版 macOS 實機**確認能開、走 MT。
+- **M1／M2 機型**品質（可能拿到較小的 core3 模型；spike 只在 M4 的 coreAdvanced3 驗證）。
+- 用第三輪題組做盲評回歸。
+- 記憶體與耗電。
 - 機密過濾在 Apple 路徑一樣會擋。
 
-**CI**：建置、測試、DMG、codesign 驗證、weak link 檢查都通過，release 沒被觸發。
+**CI**：runner 的 Xcode 要有 macOS 26 SDK（含 FoundationModels）；建置、測試、DMG、codesign、weak link 檢查都通過，release 沒被觸發。
 
 **驗收**：上面全過，再交給 Kim 實際使用一天，看 issues.md 有沒有新缺陷。
 
 ---
 
-## 五、不在本次範圍：簽章公證
+## 六、文件
 
-Kim 確認（2026-12-10）：本次的「認證」指的是第四節的測試驗證，**簽章公證不在範圍內**。
-
-備忘：同類工具調查把簽章公證排在第二優先，它可以解決「第一次要手動放行」和「每次更新後輔助使用權限失效」。要做需要 Apple Developer Program（年費）、CI 要放憑證 secret，也要改 D13／D10。之後如果要做，另外開一條線。
+- decisions.md：D14（取代第一版草稿），修改 D1、D6。
+- CLAUDE.md：決策 0.1、B 對應的條文；「macOS 技術注意點」加 weak link、prewarm 前綴、模型輸出只當純文字顯示。
+- README（中英文）、PRD：系統需求（macOS 版本、Apple Intelligence）與「免 key、本機翻譯」。
+- 隱私說明：裝置端模型與 Apple Translation 都在本機運作，文字不離開 Mac。
 
 ---
 
-## 六、風險
+## 七、不在本次範圍：簽章公證
+
+Kim 確認（2026-12-10）：本次的「認證」指第五節的測試驗證，**簽章公證不在範圍內**。之後要做需要 Apple Developer Program、CI 憑證 secret，並改 D13／D10，另外開一條線。
+
+---
+
+## 八、風險
 
 | 風險 | 緩解 |
 |---|---|
-| 盲評不到 15/20 | 結論改成有條件 Go 或 No-go，本規劃不開工 |
-| 26.4 以上使用者比例不明 | MT 路徑完整保留；README 寫清楚系統需求 |
-| Apple 調整 Translation API 或模型行為 | 所有呼叫都經 provider 介面，必要時可以整個關掉 |
-| 自寫的方向判斷誤判 | 工作台保留手動切換方向（順便補上現在的缺口） |
+| 很多使用者沒開 Apple Intelligence | Apple Translation 與 MT 兩層退路完整保留；設定頁引導開啟 |
+| M1／M2 模型較小、品質較差 | 驗證 5 先做；不達標就讓舊機型預設走 Apple Translation |
+| 提示注入：複製到的文字操控模型輸出（例如假警告） | 等資安審查；輸出只當純文字顯示、加強輸出檢查 |
+| 裝置端模型行為隨系統更新改變（如 #22 的 prewarm 問題） | 所有呼叫經 provider 介面、輸出檢查、可整層關閉；盲評回歸 |
+| 長文延遲（每字約 6–10 ms） | 切段、超長改走 Apple Translation |
+| 自寫的方向判斷誤判 | 工作台保留手動切換方向 |
+
+---
+
+## 建議順序
+
+零 → 一 → 二 → 五，即可發一版「免 key 預設」；三是加值功能，之後再做。
