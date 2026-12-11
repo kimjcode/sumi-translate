@@ -276,6 +276,7 @@ async fn run_translation(
                         format!("HTTP {status}: {message}")
                     }
                     providers::ProviderError::Parse(msg) => format!("parse error: {msg}"),
+                    other => other.log_code().into(),
                 }
             );
             Err(e.user_message(provider))

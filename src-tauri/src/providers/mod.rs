@@ -1,8 +1,12 @@
 //! 服務抽象層：MT / LLM(Gemini) / Dictionary 統一介面。
 //! 外部 API 呼叫只能在這個模組（CLAUDE.md 邊界規則）。
 
-#[allow(dead_code)] // 計畫 1.2／1.3 接入引擎選擇器後拿掉
+#[allow(dead_code)] // 計畫 1.3 接入引擎選擇器後拿掉
 pub mod apple_ffi;
+#[allow(dead_code)]
+pub mod apple_fm;
+#[allow(dead_code)]
+pub mod apple_translation;
 pub mod dictionary;
 pub mod llm;
 pub mod mt;
@@ -39,6 +43,17 @@ pub enum ProviderError {
     Network(String),
     Api { status: u16, message: String },
     Parse(String),
+    // ── Apple 本機引擎（D14）──
+    /// Apple Translation 語言包還沒下載。
+    NotInstalled,
+    /// 系統版本、語言或語言對不支援。
+    Unsupported,
+    /// 引擎暫時不能用（Apple Intelligence 未開、模型未就緒、限速、安全過濾等）；附 log 用代號。
+    Unavailable(&'static str),
+    /// 超過等待上限。
+    Timeout,
+    /// 輸出看起來沒翻（照抄原文、換成原語言、空白）。
+    Untranslated,
 }
 
 impl ProviderError {
@@ -76,6 +91,30 @@ impl ProviderError {
             ProviderError::Parse(_) => {
                 format!("看不懂 {name} 的回應 — 請稍後再試，持續發生請回報")
             }
+            ProviderError::NotInstalled => format!(
+                "{name}的語言包還沒下載 — 到「系統設定 › 一般 › 語言與地區 › 翻譯語言」下載"
+            ),
+            ProviderError::Unsupported => format!("{name}不支援這個語言組合"),
+            ProviderError::Unavailable(_) => format!(
+                "{name}目前無法使用 — 請確認 Apple Intelligence 已開啟且模型已下載完成"
+            ),
+            ProviderError::Timeout => format!("{name}回應逾時 — 再按一次 ⌘C 重試"),
+            ProviderError::Untranslated => format!("{name}沒有產生譯文 — 再按一次 ⌘C 重試"),
+        }
+    }
+
+    /// log 用的短代號：不含原始錯誤字串（可能夾帶 URL）、也不含任何內容。
+    pub fn log_code(&self) -> &'static str {
+        match self {
+            ProviderError::MissingKey => "missing_key",
+            ProviderError::Network(_) => "network",
+            ProviderError::Api { .. } => "api",
+            ProviderError::Parse(_) => "parse",
+            ProviderError::NotInstalled => "not_installed",
+            ProviderError::Unsupported => "unsupported",
+            ProviderError::Unavailable(code) => code,
+            ProviderError::Timeout => "timeout",
+            ProviderError::Untranslated => "untranslated",
         }
     }
 }
@@ -185,6 +224,27 @@ pub fn redact_secrets(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apple_errors_have_actionable_chinese_messages() {
+        let name = "Apple 翻譯";
+        let all = [
+            ProviderError::NotInstalled,
+            ProviderError::Unsupported,
+            ProviderError::Unavailable("rate_limited"),
+            ProviderError::Timeout,
+            ProviderError::Untranslated,
+        ];
+        for e in all {
+            let m = e.user_message_named(name);
+            assert!(m.starts_with(name), "{m}");
+            // 不露內部代號或英文錯誤
+            assert!(!m.contains("rate_limited") && !m.contains('_'), "{m}");
+        }
+        assert!(ProviderError::NotInstalled.user_message_named(name).contains("系統設定"));
+        assert!(ProviderError::Timeout.user_message_named(name).contains("⌘C"));
+        assert_eq!(ProviderError::Unavailable("guardrail").log_code(), "guardrail");
+    }
 
     #[test]
     fn redacts_key_in_reqwest_url_error() {
