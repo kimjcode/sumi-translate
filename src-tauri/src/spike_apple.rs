@@ -21,6 +21,7 @@ extern "C" {
     fn sumi_apple_set_strategy(v: i32);
     fn sumi_apple_strategy_supported() -> i32;
     fn sumi_apple_hans_to_hant(text: *const c_char) -> *mut c_char;
+    fn sumi_apple_hans_to_hant_gated(text: *const c_char) -> *mut c_char;
     fn sumi_apple_free(p: *mut c_char);
 }
 
@@ -34,6 +35,20 @@ pub fn hans_to_hant(text: &str) -> String {
     let c = cstr(text);
     unsafe {
         let p = sumi_apple_hans_to_hant(c.as_ptr());
+        if p.is_null() {
+            return text.to_string();
+        }
+        let out = CStr::from_ptr(p).to_string_lossy().into_owned();
+        sumi_apple_free(p);
+        out
+    }
+}
+
+/// 只轉 Big5 編不出來的字（決策 F 草案）。
+pub fn hans_to_hant_gated(text: &str) -> String {
+    let c = cstr(text);
+    unsafe {
+        let p = sumi_apple_hans_to_hant_gated(c.as_ptr());
         if p.is_null() {
             return text.to_string();
         }
@@ -320,4 +335,157 @@ fn legacy_selftest(idle: u64) {
         log_rss("end");
         log::info!("spike_apple selftest: done");
     });
+}
+
+// ───────────────────────── 體感實驗：Apple highFidelity 當預設 ─────────────────────────
+// 只在 spike 分支。條件：macOS 26.4+、配對模式且兩邊是中文／英文、語言包已裝。
+// 任何失敗（未安裝、逾時、其他錯誤）都回 None，由 router 照舊走 MT。
+// 關掉：啟動前設 SUMI_EXPERIMENT_APPLE=0。紅線：只 log 引擎、毫秒、字數，不 log 內容。
+
+const EXPERIMENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+const STOPWORDS: &[&str] = &[
+    "the", "a", "an", "is", "are", "was", "were", "be", "been", "to", "of", "in", "on", "at", "for",
+    "with", "from", "by", "as", "and", "or", "but", "not", "no", "it", "its", "this", "that",
+    "these", "those", "i", "you", "he", "she", "we", "they", "my", "your", "our", "their", "me",
+    "us", "them", "when", "if", "then", "than", "so", "do", "does", "did", "has", "have", "had",
+    "will", "would", "can", "could", "should", "may", "might", "please", "there", "here", "what",
+    "which", "who", "how", "why", "all", "some", "any", "like", "just", "also", "still", "about",
+    "into", "out", "up",
+];
+
+fn is_han(c: char) -> bool {
+    ('\u{4e00}'..='\u{9fff}').contains(&c) || ('\u{3400}'..='\u{4dbf}').contains(&c)
+}
+
+/// 英文 token：英文字母開頭，後接字母／數字／_'’./:-。
+fn latin_tokens(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for c in s.chars() {
+        let cont = c.is_ascii_alphanumeric() || "_'’./:-".contains(c);
+        if cur.is_empty() {
+            if c.is_ascii_alphabetic() {
+                cur.push(c);
+            }
+        } else if cont {
+            cur.push(c);
+        } else {
+            out.push(std::mem::take(&mut cur));
+            if c.is_ascii_alphabetic() {
+                cur.push(c);
+            }
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// 識別字（不算英文詞）：含 _ / . : 數字、駝峰，或長度 > 4 的全大寫。
+fn is_identifier(t: &str) -> bool {
+    let b: Vec<char> = t.chars().collect();
+    t.chars().any(|c| "_/.:".contains(c) || c.is_ascii_digit())
+        || b.windows(2).any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase())
+        || (b.len() > 4 && b.iter().any(|c| c.is_ascii_alphabetic()) && !b.iter().any(|c| c.is_ascii_lowercase()))
+}
+
+/// 「語法骨架」規則（決策 C 草案，原型見 spike/apple-translation/dir_rules.py）：
+/// 有漢字且沒有英文虛詞 → 中文；否則比較漢字數和英文詞數（不含識別字）。回傳 "zh" 或 "en"。
+pub fn detect_zh_or_en(s: &str) -> &'static str {
+    let han = s.chars().filter(|c| is_han(*c)).count();
+    if han == 0 {
+        return "en";
+    }
+    let toks = latin_tokens(s);
+    let has_stop = toks.iter().any(|t| {
+        let w = t.to_lowercase();
+        let w = w.trim_matches(|c| ".,:'’".contains(c));
+        STOPWORDS.contains(&w)
+    });
+    if !has_stop {
+        return "zh";
+    }
+    let words = toks.iter().filter(|t| !is_identifier(t)).count();
+    if han > words { "zh" } else { "en" }
+}
+
+fn base(code: &str) -> String {
+    code.split(['-', '_']).next().unwrap_or(code).to_lowercase()
+}
+
+pub fn experiment_enabled() -> bool {
+    std::env::var("SUMI_EXPERIMENT_APPLE").map(|v| v != "0").unwrap_or(true) && strategy_supported()
+}
+
+/// 配對模式的 Apple 翻譯。回 (譯文, 偵測來源, 實際目標語言碼)；不適用或失敗回 None。
+pub fn experiment_translate(text: &str, my_lang: &str, counterpart: &str) -> Option<(String, String, String)> {
+    let (my, cp) = (base(my_lang), base(counterpart));
+    let pair_ok = (my == "zh" && cp == "en") || (my == "en" && cp == "zh");
+    // 只接繁中：zh-CN 之類的簡中設定不走實驗。
+    let zh_code = if my == "zh" { my_lang } else { counterpart };
+    let hant = matches!(zh_code.to_lowercase().as_str(), "zh-tw" | "zh-hant" | "zh-hk" | "zh");
+    if !pair_ok || !hant {
+        log::info!("spike_apple experiment: skip (pair not zh-Hant/en)");
+        return None;
+    }
+    let src = detect_zh_or_en(text);
+    let tgt = if src == my { cp.clone() } else { my.clone() };
+    let apple = |c: &str| if c == "zh" { "zh-Hant" } else { "en" };
+    set_strategy(2);
+    let t = std::time::Instant::now();
+    match translate_blocking_timeout(apple(src), apple(&tgt), text, EXPERIMENT_TIMEOUT) {
+        Ok(out) => {
+            let out = if tgt == "zh" { hans_to_hant_gated(&out) } else { out };
+            log::info!(
+                "spike_apple experiment: engine=apple-highFidelity {}->{} {} chars in {}ms",
+                src, tgt, text.chars().count(), t.elapsed().as_millis()
+            );
+            let target = if tgt == my { my_lang.to_string() } else { counterpart.to_string() };
+            Some((out, src.to_string(), target))
+        }
+        Err(e) => {
+            let reason = match e {
+                AppleError::NotInstalled => "not_installed",
+                AppleError::Unsupported(_) => "unsupported",
+                AppleError::OsTooOld => "os_too_old",
+                AppleError::Timeout => "timeout",
+                AppleError::Other(_) => "other",
+            };
+            log::warn!("spike_apple experiment: fallback to MT (reason={reason}, {}ms)", t.elapsed().as_millis());
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod experiment_tests {
+    use super::detect_zh_or_en;
+
+    #[test]
+    fn skeleton_rule_matches_prototype_edge_cases() {
+        // 與 dir_rules.py 的 20 個邊界測例相同（原型 0 錯）。
+        let cases = [
+            ("這個 NullPointerException 很煩", "zh"), ("請幫我 review 這個 PR", "zh"),
+            ("staging 的 healthcheck 又 timeout 了", "zh"), ("改用 useEffect 之後 re-render 次數變少", "zh"),
+            ("把 ENABLE_EXPERIMENTAL_FEATURE_FLAG 關掉", "zh"), ("Jira 上的 ticket 請 assign 給我", "zh"),
+            ("這個 PR 修了 race condition", "zh"), ("OK", "en"), ("好", "zh"),
+            ("Please update the 設定 page", "en"), ("The error says 連線逾時 when I open it", "en"),
+            ("Use 繁體中文 for all strings", "en"),
+            ("kubectl rollout restart deployment/api-server 之後就好了", "zh"),
+            ("https://example.com/very/long/path/to/resource 打不開", "zh"), ("v2.3.1 版本", "zh"),
+            ("I think 這樣比較好", "zh"), ("Merge 之前記得跑 lint and test", "zh"), ("Thanks! 收到", "zh"),
+            ("Can you check 這個 build log?", "en"), ("deprecated API 不要再用了", "zh"),
+        ];
+        for (s, want) in cases {
+            assert_eq!(detect_zh_or_en(s), want, "case: {s}");
+        }
+    }
+
+    #[test]
+    fn plain_sentences() {
+        assert_eq!(detect_zh_or_en("The build finished successfully in 42 seconds."), "en");
+        assert_eq!(detect_zh_or_en("颱風預計明天清晨登陸。"), "zh");
+    }
 }

@@ -77,6 +77,17 @@ pub async fn translate_routed(
         LangMode::Pairing => {
             let my = &settings.my_lang;
             let counterpart = &settings.counterpart_lang;
+            // Spike 體感實驗：macOS 26.4+ 先試 Apple highFidelity（本機），失敗才走下方 MT。
+            if crate::spike_apple::experiment_enabled() {
+                let (t, m, c) = (text.to_string(), my.clone(), counterpart.clone());
+                if let Ok(Some((out, src, target))) = tauri::async_runtime::spawn_blocking(move || {
+                    crate::spike_apple::experiment_translate(&t, &m, &c)
+                })
+                .await
+                {
+                    return Ok(Routed { text: out, detected_source: Some(src), target_lang: target });
+                }
+            }
             // 先翻成「我的語言」。
             let first = providers::translate(provider, client, api_key, text, my).await?;
             if should_use_counterpart(first.detected_source.as_deref(), my, counterpart) {

@@ -159,6 +159,21 @@ public func sumi_apple_hans_to_hant(_ text: UnsafePointer<CChar>) -> UnsafeMutab
     return strdup(out)
 }
 
+private let big5 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
+    CFStringEncoding(CFStringEncodings.big5.rawValue)))
+
+/// 只轉「Big5 編不出來」的字（決策 F 草案）：已是正確繁體的字（沉、采、表…）不動，
+/// 簡體殘留（时、确…）才轉。避免整句 Hans-Hant 把「手表示」改成「手錶示」這類錯。
+@_cdecl("sumi_apple_hans_to_hant_gated")
+public func sumi_apple_hans_to_hant_gated(_ text: UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>? {
+    var out = ""
+    for ch in String(cString: text) {
+        let c = String(ch)
+        out += c.canBeConverted(to: big5) ? c : (c.applyingTransform(StringTransform("Hans-Hant"), reverse: false) ?? c)
+    }
+    return strdup(out)
+}
+
 @_cdecl("sumi_apple_free")
 public func sumi_apple_free(_ p: UnsafeMutablePointer<CChar>?) {
     free(p)

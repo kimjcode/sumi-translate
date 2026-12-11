@@ -428,6 +428,15 @@ fn real_main() {
             std::thread::sleep(std::time::Duration::from_secs(3));
             println!("late callback survived");
         }
+        // 體感實驗路徑冒煙：走和 App 相同的 experiment_translate（配對 zh-TW ⇄ en）。
+        Some("experiment") => {
+            for s in load(&a[2]) {
+                match apple::experiment_translate(&s.text, "zh-TW", "en") {
+                    Some((t, src, tgt)) => println!("[{src}->{tgt}] {t}"),
+                    None => println!("None（會改走 MT）"),
+                }
+            }
+        }
         Some("latency") => latency(&load(&a[2]), &a[3]),
         Some("blind") => blind(&load(&a[2]), &a[3]),
         Some("blind5") => blind5(&load(&a[2]), &a[3]),
