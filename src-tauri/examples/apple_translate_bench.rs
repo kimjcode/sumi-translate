@@ -125,7 +125,9 @@ fn latency(samples: &[Sample], out: &str) {
 /// 固定種子的 3 元素排列（可重現，但盲評表上不顯示）。
 fn perm(i: usize) -> [usize; 3] {
     const P: [[usize; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
-    let x = (i as u64 + 1).wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    // SUMI_BLIND_SEED：評分者看過舊對照時，用隨機種子重新洗牌（未設定 = 舊排列）。
+    let seed: u64 = std::env::var("SUMI_BLIND_SEED").ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    let x = ((i as u64 + 1) ^ seed).wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
     P[((x >> 33) % 6) as usize]
 }
 

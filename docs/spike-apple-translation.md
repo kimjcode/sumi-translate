@@ -445,6 +445,37 @@ cd src-tauri && cargo run --release --example apple_translate_bench -- latency .
 
 **限制：** 只有一位評分者，而且是 LLM（主控）；20 段樣本偏工作情境（車用儀表、韌體、bug 往來）。不過差距（Google 17 對 Apple 12）大於邊界格數，結論方向不受影響。
 
+### 補充：日常文章盲評（第二輪，2026-12-11，Kim 要求）
+
+**這一輪不改變第 1 條的判定。** 通過標準是看數據前定的，而且量的是工作樣本。這輪只回答另一個問題：不含專業術語的日常文字，Apple 夠不夠用。
+
+**做法：**
+- 主控自擬 20 題，放在 `spike/apple-translation/daily-samples.txt`，是公開內容，可以進 git。題型有日常對話、新聞片段、食譜、評論、慣用語，15 題英翻中、5 題中翻英。
+- 因為主控看過第一輪的對照表，而 bench 的欄位排列原本是固定的，所以給 bench 加了 `SUMI_BLIND_SEED`，用 `/dev/urandom` 產生種子重新洗牌，種子沒有記錄。
+- 評分標準先寫進 `private/out/daily/blind-table.md`，評完存檔（10:02:57）才解盲。標準沿用第一輪，另外補兩條：
+  - 慣用語被逐字直譯、看不出原意的，算不可。
+  - 語氣或人稱錯到改變意思的，算不可。
+
+**結果（可接受段數）：**
+
+| 方向 | Google | Apple highFidelity | Apple lowLatency |
+|---|---|---|---|
+| 英翻中（15） | 14 | 13 | 11 |
+| 中翻英（5） | 5 | 5 | 4 |
+| **合計** | **19／20** | **17／20** | **15／20** |
+
+**怎麼讀這個結果：**
+- **日常文字差距小**：highFidelity 只比 Google 少 2 段，兩種 Apple 模式都達到 15。
+- **lowLatency 的結果不穩**：它有 5 格是邊界判定，全部改判的話最低只剩 10 段，可能的範圍是 10–15。highFidelity 的範圍是 14–18。
+- **三個引擎都錯**的一題：「那天的票」被譯成「那天購買的票」。
+- **Apple 獨有的錯誤**：
+  - 慣用語直譯：break a leg 被兩種模式都譯成「打斷一條腿」或「腳趾頭別受傷」。
+  - 只有 lowLatency 出現的：把 grab milk 譯成「喝牛奶」、漏掉「停班」、句子不通。
+
+**兩輪合計（40 段）：** Google 36、highFidelity 29、lowLatency 26。主要的品質落差來自專業術語：工作樣本 Google 17 比 highFidelity 12，日常樣本 19 比 17。
+
+**限制：** 題目和評分都出自主控，可能偏向主控自己覺得容易判斷的句型；只有一位評分者。
+
 
 20 段的三欄盲評表已產出，放在 `spike/apple-translation/private/out/blind.md`，不進 git。三欄都沒有翻譯失敗。解盲對照在 `blind-key.md`，評完再打開。
 
