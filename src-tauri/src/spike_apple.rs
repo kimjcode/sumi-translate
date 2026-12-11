@@ -22,6 +22,7 @@ extern "C" {
     fn sumi_apple_strategy_supported() -> i32;
     fn sumi_apple_hans_to_hant(text: *const c_char) -> *mut c_char;
     fn sumi_apple_hans_to_hant_gated(text: *const c_char) -> *mut c_char;
+    fn sumi_apple_detect_language(text: *const c_char) -> *mut c_char;
     fn sumi_apple_free(p: *mut c_char);
 }
 
@@ -411,6 +412,57 @@ pub fn detect_zh_or_en(s: &str) -> &'static str {
     if han > words { "zh" } else { "en" }
 }
 
+fn is_kana(c: char) -> bool {
+    ('\u{3040}'..='\u{30ff}').contains(&c) || ('\u{31f0}'..='\u{31ff}').contains(&c)
+}
+
+fn is_hangul(c: char) -> bool {
+    ('\u{ac00}'..='\u{d7af}').contains(&c) || ('\u{1100}'..='\u{11ff}').contains(&c) || ('\u{3130}'..='\u{318f}').contains(&c)
+}
+
+/// 先看文字系統：有假名 → ja；有韓文字母 → ko；有漢字 → 語法骨架判 zh／en。
+/// 都沒有（拉丁字母等）回 None，交給系統語言辨識。純邏輯，可單測。
+pub fn detect_by_script(s: &str) -> Option<&'static str> {
+    if s.chars().any(is_kana) {
+        return Some("ja");
+    }
+    if s.chars().any(is_hangul) {
+        return Some("ko");
+    }
+    if s.chars().any(is_han) {
+        return Some(detect_zh_or_en(s));
+    }
+    None
+}
+
+/// 系統語言辨識（NaturalLanguage，信心 ≥ 0.8），回基底語言碼。
+fn detect_by_system(s: &str) -> Option<String> {
+    let c = cstr(s);
+    unsafe {
+        let p = sumi_apple_detect_language(c.as_ptr());
+        if p.is_null() {
+            return None;
+        }
+        let out = CStr::from_ptr(p).to_string_lossy().into_owned();
+        sumi_apple_free(p);
+        Some(base(&out))
+    }
+}
+
+/// 來源語言：文字系統優先；拉丁字母文字至少 15 個字母才信系統辨識（短詞容易誤判），否則當英文。
+pub fn detect_source(s: &str) -> String {
+    if let Some(code) = detect_by_script(s) {
+        return code.to_string();
+    }
+    let letters = s.chars().filter(|c| c.is_alphabetic()).count();
+    if letters >= 15 {
+        if let Some(code) = detect_by_system(s) {
+            return code;
+        }
+    }
+    "en".to_string()
+}
+
 fn base(code: &str) -> String {
     code.split(['-', '_']).next().unwrap_or(code).to_lowercase()
 }
@@ -443,12 +495,13 @@ pub fn experiment_translate(text: &str, my_lang: &str, counterpart: &str) -> Opt
         log::info!("spike_apple experiment: skip (pair not zh-Hant/en)");
         return None;
     }
-    let src = detect_zh_or_en(text);
+    // 來源是「我的語言」→ 翻成對照語言；其他任何語言（含日文等）→ 翻成我的語言。
+    let src = detect_source(text);
     let tgt = if src == my { cp.clone() } else { my.clone() };
-    let apple = |c: &str| if c == "zh" { "zh-Hant" } else { "en" };
+    let apple = |c: &str| if c == "zh" { "zh-Hant".to_string() } else { c.to_string() };
     set_strategy(2);
     let t = std::time::Instant::now();
-    match translate_blocking_timeout(apple(src), apple(&tgt), text, EXPERIMENT_TIMEOUT) {
+    match translate_blocking_timeout(&apple(&src), &apple(&tgt), text, EXPERIMENT_TIMEOUT) {
         Ok(out) => {
             let out = if tgt == "zh" { hans_to_hant_gated(&out) } else { out };
             log::info!(
@@ -456,7 +509,7 @@ pub fn experiment_translate(text: &str, my_lang: &str, counterpart: &str) -> Opt
                 src, tgt, text.chars().count(), t.elapsed().as_millis()
             );
             let target = if tgt == my { my_lang.to_string() } else { counterpart.to_string() };
-            Some((out, src.to_string(), target))
+            Some((out, src, target))
         }
         Err(e) => {
             let reason = match e {
@@ -494,6 +547,17 @@ mod experiment_tests {
         for (s, want) in cases {
             assert_eq!(detect_zh_or_en(s), want, "case: {s}");
         }
+    }
+
+    #[test]
+    fn script_detection_for_japanese_and_korean() {
+        use super::detect_by_script;
+        // 日文含漢字也要判成日文（以前會被當中文、翻成英文）。
+        assert_eq!(detect_by_script("今日は天気が良いので、公園を散歩しました。"), Some("ja"));
+        assert_eq!(detect_by_script("カタカナだけ"), Some("ja"));
+        assert_eq!(detect_by_script("오늘은 날씨가 좋네요."), Some("ko"));
+        assert_eq!(detect_by_script("今天天氣很好。"), Some("zh"));
+        assert_eq!(detect_by_script("Bonjour tout le monde"), None);
     }
 
     #[test]

@@ -404,7 +404,7 @@ fn real_main() {
     match a.get(1).map(String::as_str) {
         Some("status") => {
             println!("strategy_supported: {}", apple::strategy_supported());
-            for (s, t) in [("en", "zh-Hant"), ("zh-Hant", "en"), ("en", "zh-TW"), ("zh-TW", "en"), ("en", "xx")] {
+            for (s, t) in [("en", "zh-Hant"), ("zh-Hant", "en"), ("ja", "zh-Hant"), ("ko", "zh-Hant"), ("fr", "zh-Hant"), ("es", "zh-Hant"), ("de", "zh-Hant"), ("en", "xx")] {
                 println!("{s}->{t}: {:?}", apple::status(s, t));
             }
         }

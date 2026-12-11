@@ -9,6 +9,7 @@
 // TranslationSession.Strategy 是 @available(macOS 26.4)：SDK < 26.4 根本沒有這個型別（編譯期門檻），
 // 執行期也要 macOS ≥ 26.4（執行期門檻）。沒定義時策略切換降級為「一律系統預設」。
 import Foundation
+import NaturalLanguage
 import Translation
 
 public typealias SumiTranslateCallback = @convention(c) (
@@ -172,6 +173,15 @@ public func sumi_apple_hans_to_hant_gated(_ text: UnsafePointer<CChar>) -> Unsaf
         out += c.canBeConverted(to: big5) ? c : (c.applyingTransform(StringTransform("Hans-Hant"), reverse: false) ?? c)
     }
     return strdup(out)
+}
+
+/// 系統語言辨識（NaturalLanguage）。信心 ≥ 0.8 才回語言碼（如 "fr"），否則回 NULL。
+@_cdecl("sumi_apple_detect_language")
+public func sumi_apple_detect_language(_ text: UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>? {
+    let r = NLLanguageRecognizer()
+    r.processString(String(cString: text))
+    guard let (lang, p) = r.languageHypotheses(withMaximum: 1).first, p >= 0.8 else { return nil }
+    return strdup(lang.rawValue)
 }
 
 @_cdecl("sumi_apple_free")
