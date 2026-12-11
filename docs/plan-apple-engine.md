@@ -32,9 +32,9 @@
 
 | # | 決策 | 建議 | 動到哪裡 | 狀態 |
 |---|---|---|---|---|
-| 0.1 | CLAUDE.md「Glance 不打 LLM」改成「Glance 不打雲端 LLM；本機裝置端模型可用，但要有逾時與退回 Apple Translation」 | 照建議 | CLAUDE.md「架構不可塌陷的設計」 | 待核准 |
+| 0.1 | CLAUDE.md「Glance 不打 LLM」改成「Glance 不打雲端 LLM；本機裝置端模型可用，但要有逾時與退回 Apple Translation」 | 照建議 | CLAUDE.md「架構不可塌陷的設計」 | **Kim 同意（2026-12-11）** |
 | 0.2 | D14：三層引擎（上表）寫入 decisions.md | 草稿在交接文件第六節 | D1、D6 | 待核准 |
-| 0.3 | 打包 OpenCC 台灣詞彙表（TWPhrases，Apache-2.0，18 KB；離線實驗修好 42 處、換錯 6 處） | 同意，並拿掉「打開」「消息」等一般詞 | 新資料檔 | 待同意 |
+| 0.3 | 打包 OpenCC 台灣詞彙表（TWPhrases，Apache-2.0，18 KB；離線實驗修好 42 處、換錯 6 處） | 同意，並拿掉「打開」「消息」等一般詞 | 新資料檔 | **Kim 同意（2026-12-11）** |
 | 0.4 | 資安審查（提示注入）結論與緩解 | 等審查報告 | — | 審查中 |
 | B | 新增 Swift 原始碼（build.rs 用 `xcrun swiftc` 編成 static lib，weak link Translation／FoundationModels），不加 Swift 套件 | 沿用 spike 做法 | CLAUDE.md「技術選型」（不用純 Swift → 允許 Swift 橋接） | 待核准 |
 | C | 來源語言改在本機判斷：假名→日、韓文字母→韓、漢字→語法骨架規則（zh／en）、拉丁字母 ≥15 字→NaturalLanguage（信心 ≥0.8）、其餘→en；配對模式「先判斷、只翻一次」 | spike 實測日韓法德西都正確；正式採用前用 Kim 提供的獨立測例再驗一次 | D6 | 待核准 |
