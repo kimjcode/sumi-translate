@@ -128,15 +128,33 @@ fn output_numbers(s: &str) -> std::collections::HashSet<u64> {
             i += 1;
         }
     }
-    const WORDS: [&str; 12] = ["one","two","three","four","five","six","seven","eight","nine","ten","eleven","twelve"];
+    const WORDS: [&str; 19] = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
+        "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
+    ];
+    const TENS: [&str; 8] = ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
     const MONTHS: [&str; 12] = ["january","february","march","april","may","june","july","august","september","october","november","december"];
-    for w in s.to_lowercase().split(|c: char| !c.is_ascii_alphabetic()).filter(|w| !w.is_empty()) {
-        if let Some(i) = WORDS.iter().position(|x| *x == w) {
-            out.insert(i as u64 + 1);
+    let words: Vec<String> = s
+        .to_lowercase()
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect();
+    for (i, w) in words.iter().enumerate() {
+        if let Some(n) = WORDS.iter().position(|x| x == w) {
+            out.insert(n as u64 + 1);
+        }
+        // 二十～九十，後面接個位數時也算組合（thirty-five、thirty five → 35）。
+        if let Some(t) = TENS.iter().position(|x| x == w) {
+            let tens = (t as u64 + 2) * 10;
+            out.insert(tens);
+            if let Some(u) = words.get(i + 1).and_then(|n| WORDS[..9].iter().position(|x| x == n)) {
+                out.insert(tens + u as u64 + 1);
+            }
         }
         // 完整月份名或三字母縮寫（Sept 也算）。
-        if let Some(i) = MONTHS.iter().position(|m| w == *m || (w.len() >= 3 && w.len() <= 4 && m.starts_with(w))) {
-            out.insert(i as u64 + 1);
+        if let Some(m) = MONTHS.iter().position(|m| w == m || (w.len() >= 3 && w.len() <= 4 && m.starts_with(w.as_str()))) {
+            out.insert(m as u64 + 1);
         }
     }
     out
@@ -195,6 +213,12 @@ mod tests {
         assert!(numbers_kept("十二點見。", "See you at twelve."));
         assert!(numbers_kept("9 月 5 日上線", "Goes live on Sept 5."));
         assert!(numbers_kept("預算三千兩百元", "The budget is 3,200 dollars."));
+        // 二十以上的英文數字（新樣本誤判：「三十日內」→ "within thirty days"）
+        assert!(numbers_kept("簽約後三十日內交付", "Deliver within thirty days after signing."));
+        assert!(numbers_kept("請在 35 天內完成", "Finish within thirty-five days."));
+        assert!(numbers_kept("請在 35 天內完成", "Finish within thirty five days."));
+        assert!(!numbers_kept("請在 35 天內完成", "Finish within thirty days."));
+        assert!(numbers_kept("十五號見", "See you on the fifteen."));
     }
 
     #[test]
