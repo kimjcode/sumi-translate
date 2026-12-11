@@ -35,7 +35,8 @@
 | 0.1 | CLAUDE.md「Glance 不打 LLM」改成「Glance 不打雲端 LLM；本機裝置端模型可用，但要有逾時與退回 Apple Translation」 | 照建議 | CLAUDE.md「架構不可塌陷的設計」 | **Kim 同意（2026-12-11）** |
 | 0.2 | D14：三層引擎（上表）寫入 decisions.md | 草稿在交接文件第六節 | D1、D6 | 待核准 |
 | 0.3 | 打包 OpenCC 台灣詞彙表（TWPhrases，Apache-2.0，18 KB；離線實驗修好 42 處、換錯 6 處） | 同意，並拿掉「打開」「消息」等一般詞 | 新資料檔 | **Kim 同意（2026-12-11）** |
-| 0.4 | 資安審查（提示注入）結論與緩解 | 等審查報告 | — | 審查中 |
+| 0.4 | 資安審查（提示注入）結論與緩解 | 採用「同時翻＋事後比對」防線（1.5）與「翻譯用模型永遠不給工具」紅線（0.5）；不做翻譯前的惡意判斷 | `private/security-fm-injection.md`、`private/fm-classifier.md` | **完成（2026-12-11），Kim 同意寫進計畫** |
+| 0.5 | 新紅線：翻譯剪貼簿文字的模型 session **永遠不給工具**（tool calling、檔案、網路、捷徑都不行）；模型輸出只當純文字顯示 | 照建議。目前模型只能改變顯示的字，一旦給工具，惡意原文就可能讓它真的去做事 | CLAUDE.md「紅線」 | 待核准 |
 | B | 新增 Swift 原始碼（build.rs 用 `xcrun swiftc` 編成 static lib，weak link Translation／FoundationModels），不加 Swift 套件 | 沿用 spike 做法 | CLAUDE.md「技術選型」（不用純 Swift → 允許 Swift 橋接） | 待核准 |
 | C | 來源語言改在本機判斷：假名→日、韓文字母→韓、漢字→語法骨架規則（zh／en）、拉丁字母 ≥15 字→NaturalLanguage（信心 ≥0.8）、其餘→en；配對模式「先判斷、只翻一次」 | spike 實測日韓法德西都正確；正式採用前用 Kim 提供的獨立測例再驗一次 | D6 | 待核准 |
 | D | App 最低系統版本 10.13 → 12.0（Swift Concurrency runtime） | 照建議 | `tauri.conf.json`、README | 待核准 |
@@ -52,7 +53,7 @@
 | 1.2 | Rust provider | `providers/apple_fm.rs`、`providers/apple_translation.rs` 實作和 MT 相同的介面；錯誤對應 `ProviderError`（NotInstalled、Unsupported、Unavailable、Timeout、Untranslated），使用者訊息用繁中、講清楚怎麼解 | `providers/` | 中 |
 | 1.3 | 引擎選擇器 | 每次翻譯前先查可用狀態（`SystemLanguageModel.availability`、`LanguageAvailability`），依上表順序退回；快取 key 納入引擎 | `router.rs`、`pipeline.rs` | 中 |
 | 1.4 | 逾時策略 | 依文字長度動態設定；模型卡住時快速換下一個（spike 是固定 15 秒，太長）；Glance 逾時且三層都失敗時顯示「再按一次 ⌘C 重試」 | `providers/`、`router.rs` | 小 |
-| 1.5 | 輸出檢查 | `looks_untranslated`（輸出空白、等於原文、目標語言文字比例過低 → 換下一層）；依資安審查加強 | `providers/apple_fm.rs` | 小 |
+| 1.5 | 輸出檢查＋提示注入防線 | 裝置端模型與 Apple Translation **同時翻**，任一條成立就改顯示 Apple 譯文：①看起來沒翻（`looks_untranslated`）②原文數字（含國字＋點／月／日／號）沒全部出現在 AI 譯文 ③AI 譯文不到 Apple 的 0.6 倍 ④用詞重疊 Dice < 0.15（Apple 譯文 ≥20 字才比）。spike 實作：`fm_reject_reason`；驗證：中招 13/13 擋下、正常題組除長文外 0 誤判；Kim 實機 6 段全對。代價：同時跑讓等待平均多約 0.5 秒。**先驗證替代方案**「AI 譯文長度÷原文長度」（不跑 Apple、省 0.5 秒，只適用中英），用新樣本定門檻後再選 | `providers/apple_fm.rs`、`router.rs` | 中 |
 | 1.6 | 預熱 | 雙擊的第一下 ⌘C 就預熱，10 秒內最多一次；裝置端模型的 `prewarm` **必須帶與實際提示一致的 promptPrefix**（issues #22：不帶會讓模型照抄原文） | `monitor/`、`swift/` | 小 |
 | 1.7 | 長文切段 | 裝置端模型 context 有限（macOS 26 約 4K、27 約 8K tokens），超過就依段落切或改走 Apple Translation | `providers/apple_fm.rs` | 中 |
 | 1.8 | 語言判斷 | 決策 C 的純函式 `detect_source(text)`，附單元測試（spike 已有 20 個邊界測例與日韓測例） | `router.rs` | 小 |
@@ -69,7 +70,7 @@
 |---|---|---|---|
 | 2.1 | 設定頁 | 「翻譯引擎：自動（推薦）／Apple AI 模型／Apple 翻譯／Google／DeepL」；顯示目前實際使用的引擎、Apple Intelligence 狀態與語言包狀態，未就緒時引導開啟或下載 | `SettingsView.tsx`、`settings.rs` |
 | 2.2 | 新使用者引導 | 權限 → 偵測可用引擎 → 必要時下載語言包 → 當場試翻一次；key 改成「想要更好品質」的升級選項 | 引導頁 |
-| 2.3 | Glance | 維持譯完後整段一次顯示（Kim 偏好，2026-12-11）；是否標示「AI 譯文」依資安審查 | `src/glance/` |
+| 2.3 | Glance | 維持譯完後整段一次顯示（Kim 偏好，2026-12-11）；**分開標示「AI 譯文」與「Apple 翻譯」**（現在都標 Apple），並提供「改用 Apple 翻譯」按鈕，作為注入防線的最後一道人為檢查 | `src/glance/` |
 | 2.4 | 語言包下載 | Glance 遇到 NotInstalled **不跳任何 UI**，只顯示訊息並退回；下載只在引導頁和設定頁，做法是自己的 NSPanel 掛 `.translationTask` 呼叫 `prepareTranslation()` | `swift/`、`SettingsView.tsx` |
 
 ---
@@ -117,6 +118,7 @@
 - 用第三輪題組做盲評回歸。
 - 記憶體與耗電。
 - 機密過濾在 Apple 路徑一樣會擋。
+- 提示注入回歸：資安審查 34 則＋B01–B06（`private/out/fm-classifier/samples.json`）走正式版流程，中招的要全部改顯示 Apple 譯文，正常題組誤判率不得上升。
 
 **CI**：runner 的 Xcode 要有 macOS 26 SDK（含 FoundationModels）；建置、測試、DMG、codesign、weak link 檢查都通過，release 沒被觸發。
 
@@ -127,7 +129,7 @@
 ## 六、文件
 
 - decisions.md：D14（取代第一版草稿），修改 D1、D6。
-- CLAUDE.md：決策 0.1、B 對應的條文；「macOS 技術注意點」加 weak link、prewarm 前綴、模型輸出只當純文字顯示。
+- CLAUDE.md：決策 0.1、0.5、B 對應的條文；「macOS 技術注意點」加 weak link、prewarm 前綴、模型輸出只當純文字顯示。
 - README（中英文）、PRD：系統需求（macOS 版本、Apple Intelligence）與「免 key、本機翻譯」。
 - 隱私說明：裝置端模型與 Apple Translation 都在本機運作，文字不離開 Mac。
 
@@ -145,7 +147,7 @@ Kim 確認（2026-12-10）：本次的「認證」指第五節的測試驗證，
 |---|---|
 | 很多使用者沒開 Apple Intelligence | Apple Translation 與 MT 兩層退路完整保留；設定頁引導開啟 |
 | M1／M2 模型較小、品質較差 | 驗證 5 先做；不達標就讓舊機型預設走 Apple Translation |
-| 提示注入：複製到的文字操控模型輸出（例如假警告） | 等資安審查；輸出只當純文字顯示、加強輸出檢查 |
+| 提示注入：複製到的文字操控模型輸出（假警告、悄悄改時間） | 1.5 同時翻＋事後比對、0.5 永不給工具、2.3 標示 AI 譯文；新的攻擊寫法要持續加進回歸樣本 |
 | 裝置端模型行為隨系統更新改變（如 #22 的 prewarm 問題） | 所有呼叫經 provider 介面、輸出檢查、可整層關閉；盲評回歸 |
 | 長文延遲（每字約 6–10 ms） | 切段、超長改走 Apple Translation |
 | 自寫的方向判斷誤判 | 工作台保留手動切換方向 |
