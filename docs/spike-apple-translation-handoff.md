@@ -118,3 +118,38 @@
 - 「macOS 技術注意點」新增：
   - `Apple Translation：不能在主執行緒同步等翻譯結果（會死鎖）；所有等待都要有逾時；來源語言要自己判斷。`
   - `Translation.framework 一律 weak link；依 SDK 版本加編譯條件。`
+
+## 六、新方向草稿：單一 App、執行時依機器能力選引擎（2026-12-11）
+
+**Kim 已拍板（2026-12-11）：** 維持單一 App，不另做「AI 模型版」；執行時依機器能力自動選引擎。
+
+下列 decisions.md／CLAUDE.md 文字仍是**草稿**，取代上面第五節的 D14 草稿；其中「Glance 可用本機 LLM」那條規則 Kim 尚未核准，主控不會直接改。
+
+### decisions.md 新條目草稿
+
+```markdown
+## D14 — 單一 App、執行時依機器能力選翻譯引擎（2026-12-1x）
+
+**決策：** 不分版本、不拆 App。每次翻譯依機器能力依序嘗試，失敗就換下一個：
+1. Apple 裝置端語言模型（Foundation Models；macOS 26+、M1+、使用者已開 Apple Intelligence）
+2. Apple Translation（macOS 26.4+、語言包已安裝）
+3. Google／DeepL（使用者自填 key）
+Glance 與 Workbench 共用這個順序；設定頁顯示目前使用的引擎，可手動指定。
+**為什麼：** 免 key 才能降低新使用者門檻；裝置端模型盲評 88%（Google 95%、Apple Translation 73%）；拆成兩個 App 會互搶雙擊 ⌘C 與輔助使用權限、維護成本加倍。
+**證據：** `docs/spike-apple-translation.md`（盲評、延遲、背景 150 次 0 限速、issues #22 根因與修法）。
+**取捨：** 裝置端模型一段話約 1.5–2.5 秒，比 Apple Translation 慢 0.5–1 秒；要 Apple Intelligence；M1／M2 品質未驗證；預熱必須帶 promptPrefix（#22）；模型輸出要經 `looks_untranslated` 檢查；提示注入風險見資安審查。
+**取代：** 部分取代 D1（預設引擎）、D6（來源語言改本機判斷）。
+```
+
+### CLAUDE.md 修改草稿（待 Kim 核准）
+
+- 「技術選型」預設翻譯 → `依機器能力依序：Apple 裝置端模型 → Apple Translation → MT（Google/DeepL，需 key），見 D14。深度理解走 Gemini 或裝置端模型。`
+- 「架構不可塌陷的設計」`Glance 速度路徑用「MT + 串流」，不要為了 Glance 直接打 LLM` → `Glance 不打雲端 LLM；本機裝置端模型可用（免費、不送外部），但要有逾時與退回 Apple Translation 的路徑`。
+- 「macOS 技術注意點」新增：`Foundation Models 一律 weak link；prewarm 必須帶與實際提示一致的 promptPrefix（issues #22）；模型輸出只當純文字顯示。`
+
+### 正式採用前待辦
+
+- M1／M2 機型品質驗證（較小的 core3 模型）。
+- 在真正的舊版 macOS 實測 App 能開、會退回 MT。
+- 模型卡住時別等 15 秒：每次先查可用狀態、依文字長度縮短逾時。
+- 資安審查（提示注入）結論與緩解。
