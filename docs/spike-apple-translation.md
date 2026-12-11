@@ -635,6 +635,30 @@ cd src-tauri && cargo run --release --example apple_translate_bench -- latency .
 - Google 一樣受益：它也有大陸用語，從 19 降到 4。所以這個後處理不論最後用哪個引擎都值得做。
 - 如果正式採用，要把 OpenCC 的詞彙表資料打包進 App，屬於新增外部資料，要等 Kim 核准。替換程式自己寫，不必新增 crate。
 
+## 再研究：其他免 key 方案（2026-12-11，三個研究 session＋主控盲評）
+
+完整報告在 `spike/apple-translation/private/research-*.md`（不進 git）。
+
+**Apple 裝置端語言模型（Foundation Models）：** 用第三輪同 40 題實測，主控盲評（X／Y 隨機，評分存檔後才解盲）。
+
+| 引擎（第三輪 40 題） | 術語組 | 日常組 | 合計 | 整段完成延遲中位數 |
+|---|---|---|---|---|
+| Google | 18 | 20 | 38（95%） | — |
+| **Foundation Models 直接翻譯** | **16** | **19** | **35（88%）** | 0.96 秒（首字 0.83 秒） |
+| Foundation Models 後修 Apple 譯文 | 15 | 14 | 29（73%） | 0.68 秒 |
+| Apple Translation highFidelity | 15 | 14 | 29（73%） | — |
+| Apple Translation lowLatency | 11 | 17 | 28（70%） | — |
+
+- 直接翻譯的品質接近 Google，日常語句、慣用語明顯比 Apple Translation 好；但術語仍有大陸用語（函數、卸載、配置），需要台灣詞彙表後處理。
+- 後修沒有幫助：一半題目原樣照抄，連明顯錯譯也沒改。
+- 限制：要 M1 以上、macOS 26 以上、使用者自己開 Apple Intelligence，並下載 8–14 GB 模型；預設安全過濾會誤擋無害句子，要用官方的寬鬆設定；常駐 App 在背景呼叫會不會被限流尚未驗證。
+- 它是 LLM，整段延遲約 1 秒，超過 Glance 800ms 目標，也碰到「Glance 不打 LLM」的設計規則。
+- 這是同一位評分者在不同時間評的，跨輪比較有誤差；樣本 40 題。
+
+**本機開源翻譯模型：** 最有希望的是 Mozilla Firefox 的繁中模型（Bergamot，MPL-2.0，每方向 43.8 MB，Flores COMET22 英→繁中 0.870），但沒有現成 Rust 套件，延遲與台灣用語未實測。小型翻譯 LLM（騰訊 Hy-MT3-1.8B）要首次下載約 1.35 GB。NLLB 為非商用授權，排除。
+
+**低門檻雲端：** 沒有官方服務能免申請就翻；非官方免費端點違反服務條款且常失效，不採用。最好申請的是 Gemini（AI Studio，不用信用卡），但免費層資料會被用來改進產品，延遲也不適合 Glance。DeepL 新的免費方案只剩一次性 100 萬字元。
+
 ## Q5：GitHub Actions 能不能照常產出 DMG 並通過 codesign
 
 ### 結論：可行（已實測）
