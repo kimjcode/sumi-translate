@@ -155,7 +155,11 @@ fn on_key_down(
             .on_press(Instant::now(), Duration::from_millis(window_ms))
         {
             // 第一次按下：記下複製發生「前」的 changeCount 當基準。
-            Press::Started => baseline_cc.set(pasteboard::change_count()),
+            Press::Started => {
+                baseline_cc.set(pasteboard::change_count());
+                // 計畫 1.6：第一下就預熱裝置端模型（10 秒內最多一次、非同步，不阻塞 event tap）。
+                crate::router::prewarm(&app.state::<SettingsState>().snapshot());
+            }
             // 雙擊成立：交給主執行緒依「這次有沒有新複製」分流。
             Press::Fired => {
                 log::info!("double Cmd+C detected");

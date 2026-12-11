@@ -273,6 +273,16 @@ pub fn resolve_direction(settings: &Settings, src: &str) -> String {
     }
 }
 
+/// 第一下 ⌘C 就預熱裝置端模型（計畫 1.6）。目標猜「最常見的方向」：配對模式＝我的語言
+/// （讀外語最常見），固定模式＝固定目標。猜錯只是少了預熱，不影響正確性。
+pub fn prewarm(settings: &Settings) {
+    let tgt = match settings.lang_mode {
+        LangMode::Fixed => &settings.target_lang,
+        LangMode::Pairing => &settings.my_lang,
+    };
+    providers::apple_fm::prewarm_maybe(tgt);
+}
+
 /// 等待上限（計畫 1.4）：依字數動態設定，卡住就快點換下一層。
 /// 依據 spike 實測：裝置端模型每字約 6–10 ms、一段 150–300 字約 1.5–2.5 秒；
 /// Apple Translation highFidelity 一段約 1.2–1.5 秒，閒置後第一次較慢。

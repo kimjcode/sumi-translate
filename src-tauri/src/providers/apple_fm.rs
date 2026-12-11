@@ -5,6 +5,7 @@
 //! - 翻譯剪貼簿文字的模型 session 永遠不給工具（Swift 端 `fmSession` 不帶 tools）；輸出只當純文字。
 //! - 不 log 原文或譯文。
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use super::apple_ffi::{self, FmAvailability};
@@ -52,6 +53,38 @@ pub fn translate_blocking(
         text: out,
         detected_source: Some(src.to_string()),
     })
+}
+
+/// 預熱最短間隔：每次複製都會按 ⌘C，10 秒內最多預熱一次（計畫 1.6）。
+const PREWARM_GAP_MS: u64 = 10_000;
+static LAST_PREWARM_MS: AtomicU64 = AtomicU64::new(0);
+
+/// 間隔閘門（純邏輯，可單測）：距上次放行超過 `gap_ms` 才放行並記下這次。
+fn prewarm_gate(last: &AtomicU64, now_ms: u64, gap_ms: u64) -> bool {
+    let prev = last.load(Ordering::Relaxed);
+    if prev != 0 && now_ms.saturating_sub(prev) < gap_ms {
+        return false;
+    }
+    last.compare_exchange(prev, now_ms.max(1), Ordering::Relaxed, Ordering::Relaxed).is_ok()
+}
+
+/// 第一下 ⌘C 時呼叫：裝置端模型可用就預熱「翻成 `tgt`」的 session（非同步，不阻塞 event tap）。
+/// Swift 端一定帶與實際提示一致的 promptPrefix（issues #22）。
+pub fn prewarm_maybe(tgt: &str) {
+    let Some(target) = fm_target(tgt) else { return };
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    if !prewarm_gate(&LAST_PREWARM_MS, now_ms, PREWARM_GAP_MS) {
+        return;
+    }
+    std::thread::spawn(move || {
+        if ready().is_ok() {
+            apple_ffi::fm_prewarm(target);
+            log::info!("apple-fm prewarm requested ({target})");
+        }
+    });
 }
 
 fn base(code: &str) -> &str {
@@ -108,6 +141,23 @@ mod tests {
     }
 
     #[test]
+    fn prewarm_at_most_once_per_gap() {
+        let last = AtomicU64::new(0);
+        assert!(prewarm_gate(&last, 100_000, 10_000), "第一次放行");
+        assert!(!prewarm_gate(&last, 105_000, 10_000), "10 秒內擋下");
+        assert!(!prewarm_gate(&last, 109_999, 10_000));
+        assert!(prewarm_gate(&last, 110_000, 10_000), "滿 10 秒再放行");
+        assert!(!prewarm_gate(&last, 110_001, 10_000));
+    }
+
+    #[test]
+    fn prewarm_skips_targets_the_model_does_not_handle() {
+        // 不會 panic、不會動到閘門（目標不支援時直接返回）
+        prewarm_maybe("ja");
+        assert_eq!(LAST_PREWARM_MS.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
     fn echoed_source_is_untranslated() {
         let ko = "오늘 날씨가 정말 좋네요.";
         assert!(looks_untranslated(ko, ko, "zh"));
@@ -151,5 +201,19 @@ mod tests {
             .expect("fm zh->en failed");
         assert!(en.text.contains("42"));
         assert!(!looks_untranslated("建置在 42 秒內順利完成。", &en.text, "en"));
+    }
+
+    /// issues #22 回歸：預熱過的 session 翻韓文段落不可照抄原文。`cargo test --lib -- --ignored live_`
+    #[test]
+    #[ignore]
+    fn live_prewarmed_session_still_translates() {
+        ready().expect("on-device model not available on this Mac");
+        let ko = "오늘 회의는 오후 세 시로 연기되었습니다. 자료는 회의 전에 공유 폴더에 올려 주세요.";
+        for _ in 0..3 {
+            apple_ffi::fm_prewarm("zh-TW");
+            std::thread::sleep(Duration::from_millis(300));
+            let r = translate_blocking("ko", "zh-TW", ko, Duration::from_secs(15)).expect("fm ko->zh failed");
+            assert!(!looks_untranslated(ko, &r.text, "zh"));
+        }
     }
 }
