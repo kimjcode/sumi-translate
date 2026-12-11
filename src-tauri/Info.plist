@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- 決策 D：最低 macOS 12.0（Swift Concurrency runtime）。
+	     不用 tauri.conf.json 的 minimumSystemVersion：它會讓 tauri CLI 以 MACOSX_DEPLOYMENT_TARGET=12.0 編譯，
+	     rustc 1.96 在這個條件下編出的 proc-macro 載入失敗（issues #23）。由 Tauri 合併進產生的 Info.plist。 -->
+	<key>LSMinimumSystemVersion</key>
+	<string>12.0</string>
+</dict>
+</plist>

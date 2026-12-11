@@ -153,6 +153,14 @@
 - **修法**：預熱改成 `prewarm(promptPrefix:)`，前綴與實際送出的提示開頭一致（`fmPromptPrefix`）。修正後同組探測 64/64 正常。另保留 `looks_untranslated` 防呆（輸出空白、等於原文、或目標語言文字比例過低 → 改走 Apple Translation），log 記輸入／輸出字數與比例、不記內容。
 - **狀態**：Fixed（CLI 探測 64/64；待 Kim 實機確認）
 
+## Apple 本機引擎（feature/apple-engine）
+
+### 23. 設最低系統 12.0 後 release 打包失敗（proc-macro 載入失敗）
+- **症狀**：`tauri.conf.json` 加 `"minimumSystemVersion": "12.0"` 後，`npm run tauri build` 在 `zerofrom`／`serde`／`derive_more` 等報 `can't find crate for zerofrom_derive`、`cannot determine resolution for the import`；`cargo test --lib`（debug）正常。
+- **根因**：tauri CLI 依 `minimumSystemVersion` 以 `MACOSX_DEPLOYMENT_TARGET=12.0` 編譯；本機 rustc 1.96 在部署目標 ≥12.0 時編出的 proc-macro dylib 載入失敗。隔離測試（全新 target 目錄、只編 `zerofrom`）：10.13、11.0 正常；12.0、13.0、14.0 失敗。另外 cargo 不追蹤這個環境變數，編壞的 proc-macro 會留在 `target/release` 被沿用，拿掉設定後也要 `cargo clean --release` 才會好。
+- **修法**：不用 `minimumSystemVersion`；改放 `src-tauri/Info.plist`（Tauri 會合併進產生的 Info.plist）寫 `LSMinimumSystemVersion 12.0`，由系統擋下 12.0 以下。二進位部署目標維持預設（arm64 為 11.0），Swift static lib 仍以 macOS 12 為目標編譯。已驗證打包後 Info.plist 為 12.0、Translation／FoundationModels 為 weak link、codesign 通過。
+- **狀態**：Fixed（打包驗證；舊版 macOS 實機擋下行為待驗證）
+
 ## 已知取捨與排查線索（非缺陷 · 對應 audit L2/L3）
 
 > 這節記「已知、目前可接受、不打算改」的點，避免日後被當新 bug 重查。
