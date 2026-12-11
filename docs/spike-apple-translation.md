@@ -27,7 +27,7 @@
 | Q1 Rust 能不能在沒有 SwiftUI 視窗的情況下呼叫 | **可行（有條件）** | 最低需要 **macOS 26.0**。主執行緒必須在跑 run loop，而且呼叫前要自己判斷來源語言 |
 | Q2 語言包還沒下載時 | **有條件** | 不會跳系統 UI，翻譯時丟 `notInstalled`。偵測做得到。要引導下載得靠有視窗的 SwiftUI，或帶使用者去系統設定。本機重現不了，實測待補 |
 | Q3 Glance 延遲 <800ms | **有條件**（26.4 以上看策略；26.0–26.3 沒量） | 20 段正式樣本：lowLatency **20/20** 達標（p90 75ms）；highFidelity（也就是預設）**14/20**（p90 901ms），失敗的都是長句；閒置後第一次 highFidelity 連短句都超標 |
-| Q4 品質盲評 | **待評分** | 20 段三欄盲評表已產出，等使用者評完再解盲 |
+| Q4 品質盲評 | **不通過** | 可接受段數：Google **17**／20、Apple highFidelity **12**／20、Apple lowLatency **11**／20。標準是較佳的 Apple 模式 ≥15，差 3 段；邊界判定全部改判也到不了 15 |
 | Q5 GitHub Actions 打包 DMG 和 codesign | **可行（已實測）** | [CI run 48491430954](https://github.com/kimjcode/sumi-translate/actions/runs/48491430954) 通過：DMG 產出、`codesign --verify --deep --strict` 通過、Translation 是 weak link |
 
 ---
@@ -412,7 +412,39 @@ cd src-tauri && cargo run --release --example apple_translate_bench -- latency .
 
 ## Q4：品質盲評
 
-### 結論：等使用者評分
+### 結論：不通過（2026-12-11 解盲）
+
+**評分者與流程：** Kim 授權主控代評（Kim：「翻譯品質要由你判斷」）。評分標準先寫進 `blind-table.md` 才開始評；評分時沒有打開 `blind-key.md`，評分表存檔（09:47:18）後才解盲。Kim 自己抽看的兩格（11-B、12-B）都判「怪」，和主控的判定一致；解盲後這兩格分別是 Apple lowLatency 和 Apple highFidelity。
+
+**評分標準：**
+- 可：意思正確完整、關鍵詞沒譯錯，英文不好的讀者照著理解或照著做不會被誤導；語句小幅生硬可以接受。
+- 不可：關鍵詞譯錯而改變意思、出現亂碼／錯字／造字、改壞程式碼字面、沒有翻譯、把原文要討論的字詞一起改掉。
+- 台灣用語問題只記錄，不單獨造成「不可」。
+
+**結果（可接受段數）：**
+
+| 類型（段） | Google | Apple highFidelity | Apple lowLatency |
+|---|---|---|---|
+| 短詞（1–5） | 3／5 | 2／5 | 2／5 |
+| log（6–8） | 3／3 | 2／3 | 2／3 |
+| 重現步驟／bug 回覆（9–10） | 2／2 | 1／2 | 1／2 |
+| email（11、20） | 2／2 | 2／2 | 1／2 |
+| 技術文件（12–13） | 2／2 | 1／2 | 2／2 |
+| 中翻英（14–17） | 4／4 | 3／4 | 2／4 |
+| 中英混雜（18–19） | 1／2 | 1／2 | 1／2 |
+| **合計** | **17／20** | **12／20** | **11／20** |
+
+**穩健性：** 主控標成邊界（勉強給「可」）的 7 格裡，highFidelity 有 2 格、lowLatency 有 4 格。把這些改判也不會讓 Apple 變多；反過來，就算把 highFidelity 最可能放寬的 2 格「不可」（短詞的狀態詞、log 的校驗術語）改成「可」，也只有 14／20，仍未達 15。
+
+**Apple 的錯誤型態（可驗證，對照 `private/out/blind-v2.md` 與 `blind-key.md`）：**
+- **術語錯譯，改變意思**：短詞與技術詞最明顯，例如把 timeout 譯成「暫停」（三欄都錯）、把 idempotent 譯成意思相反的詞、把 regression test 直譯成 return test、checksum 譯成無意義的詞。
+- **語境誤判**：把 reproduce 譯成「複製」、把 open items 譯成「未結專案」、把 recovery 譯成 response。
+- **中翻英出現造字**（lowLatency 一段）。
+- **大陸用語**：兩種 Apple 模式都會輸出「超時、固件、設備、構建、響應、主線程、發貨、校驗和、回滾」等詞。Hans-Hant 只轉字形、不轉詞彙，所以後處理救不回來；Google 這類詞明顯較少。
+- 第 19 段（中英混雜、討論用語本身）三欄都不可：兩種 Apple 模式把要討論的大陸用語也換成台灣用語，句意被改掉；Google 則整句沒翻。
+
+**限制：** 只有一位評分者，而且是 LLM（主控）；20 段樣本偏工作情境（車用儀表、韌體、bug 往來）。不過差距（Google 17 對 Apple 12）大於邊界格數，結論方向不受影響。
+
 
 20 段的三欄盲評表已產出，放在 `spike/apple-translation/private/out/blind.md`，不進 git。三欄都沒有翻譯失敗。解盲對照在 `blind-key.md`，評完再打開。
 
@@ -510,7 +542,7 @@ otool -L → Translation.framework ... (current version 365.11.0, weak)
 
 ## 還沒完成的
 
-1. Q4：使用者盲評評分後解盲、寫結論
+1. ~~Q4：盲評~~ 已完成（2026-12-11，主控代評，Apple 最佳 12／20，不通過）
 2. Q2：移除繁中語言包後實測 `notInstalled`
 3. Q3：macOS 26.0–26.3 的延遲（需要對應版本的機器或 VM）
 4. Q3：閒置重測已量（各 n=2，主控判定有效）；第 3b 條要等盲評決定採用哪個模式：lowLatency 通過、highFidelity 不通過
