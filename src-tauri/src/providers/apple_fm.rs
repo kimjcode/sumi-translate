@@ -46,6 +46,8 @@ pub fn translate_blocking(
 ) -> Result<Translation, ProviderError> {
     let target = fm_target(tgt).ok_or(ProviderError::Unsupported)?;
     let out = apple_ffi::fm_translate(target, text, limit).map_err(from_bridge)?;
+    // 決策 F：繁中後處理（Big5 閘門＋台灣詞彙表）。
+    let out = if target == "zh-TW" { super::zh_tw::to_taiwan(&out) } else { out };
     if looks_untranslated(text, &out, base(target)) {
         return Err(ProviderError::Untranslated);
     }

@@ -143,14 +143,22 @@ public func sumi_apple_translate(
 private let big5 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
     CFStringEncoding(CFStringEncodings.big5.rawValue)))
 
-/// 只轉「Big5 編不出來」的字：已是正確繁體的字（沉、采、表…）不動，簡體殘留（时、确…）才轉。
-/// 全量 Hans-Hant 會把 沉→沈、采→採 等字改錯。回傳 malloc 的字串，呼叫端以 sumi_apple_free 釋放。
+/// 是否為 Big5 常用字（A440–C67E）。次常用字區收了「确」這類簡體異體，所以不能只看編不編得出來。
+private func isBig5Common(_ c: String) -> Bool {
+    guard let d = c.data(using: big5), d.count == 2 else { return false }
+    let code = (UInt16(d[0]) << 8) | UInt16(d[1])
+    return code >= 0xA440 && code <= 0xC67E
+}
+
+/// 只轉 Big5 常用字以外的字：已是正確繁體的字（沉、采、表…）不動，簡體殘留（时、确…）才轉。
+/// 全量 Hans-Hant 會把 沉→沈、采→採 等字改錯。非漢字（英數、標點）轉換後本來就不變。
+/// 回傳 malloc 的字串，呼叫端以 sumi_apple_free 釋放。
 @_cdecl("sumi_apple_hans_to_hant_gated")
 public func sumi_apple_hans_to_hant_gated(_ text: UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>? {
     var out = ""
     for ch in String(cString: text) {
         let c = String(ch)
-        out += c.canBeConverted(to: big5)
+        out += isBig5Common(c)
             ? c
             : (c.applyingTransform(StringTransform("Hans-Hant"), reverse: false) ?? c)
     }

@@ -42,8 +42,10 @@ pub fn translate_blocking(
     if !apple_ffi::translation_supported() {
         return Err(ProviderError::Unsupported);
     }
-    let out = apple_ffi::translate(&apple_code(src), &apple_code(tgt), text, limit)
-        .map_err(from_bridge)?;
+    let target = apple_code(tgt);
+    let out = apple_ffi::translate(&apple_code(src), &target, text, limit).map_err(from_bridge)?;
+    // 決策 F：繁中後處理（Big5 閘門＋台灣詞彙表）。
+    let out = if target == "zh-Hant" { super::zh_tw::to_taiwan(&out) } else { out };
     Ok(Translation {
         text: out,
         detected_source: Some(src.to_string()),
