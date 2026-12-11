@@ -321,8 +321,12 @@ impl AppleBackend for SystemApple {
 
 /// Apple 兩層（阻塞，在 blocking 執行緒跑：Apple Translation 不可在主執行緒同步等）。
 /// 成功回 (引擎, 譯文)；每層沒成功都記進 attempts。
+///
+/// 提示注入防線（計畫 1.5）：兩層都可用時**同時翻**，裝置端模型的譯文經 `fm_guard::reject_reason`
+/// 與 Apple Translation 譯文比對，不像翻譯就改顯示 Apple 譯文。Apple Translation 不可用時，
+/// 只做不需參照的檢查（沒翻、數字被改）。
 fn apple_chain_blocking(
-    backend: &impl AppleBackend,
+    backend: &(impl AppleBackend + Sync),
     src: &str,
     tgt: &str,
     text: &str,
@@ -335,13 +339,75 @@ fn apple_chain_blocking(
         }
         return None;
     }
-    for engine in [Engine::AppleFm, Engine::AppleTranslation] {
-        let ready = backend.ready(engine, src, tgt);
-        if let Some(tr) = try_engine(engine, ready, attempts, || backend.run(engine, src, tgt, text)) {
-            return Some((engine, tr));
+    let fm_ready = backend.ready(Engine::AppleFm, src, tgt);
+    let at_ready = backend.ready(Engine::AppleTranslation, src, tgt);
+    if fm_ready.is_err() {
+        attempts.push(skipped(Engine::AppleFm, fm_ready.unwrap_err()));
+        return try_engine(Engine::AppleTranslation, at_ready, attempts, || {
+            backend.run(Engine::AppleTranslation, src, tgt, text)
+        })
+        .map(|tr| (Engine::AppleTranslation, tr));
+    }
+
+    let at_ok = at_ready.is_ok();
+    let (fm, at) = std::thread::scope(|sc| {
+        let at_job = at_ok.then(|| sc.spawn(|| timed(|| backend.run(Engine::AppleTranslation, src, tgt, text))));
+        let fm = timed(|| backend.run(Engine::AppleFm, src, tgt, text));
+        let at = at_job.map(|h| h.join().unwrap_or((Err(ProviderError::Unavailable("join")), 0)));
+        (fm, at)
+    });
+    let (at_result, at_ms) = match at {
+        Some((r, ms)) => (Some(r), ms),
+        None => {
+            attempts.push(skipped(Engine::AppleTranslation, at_ready.unwrap_err()));
+            (None, 0)
+        }
+    };
+    let (fm_result, fm_ms) = fm;
+    let reference = at_result.as_ref().and_then(|r| r.as_ref().ok()).map(|t| t.text.as_str());
+
+    match fm_result {
+        Ok(tr) => match providers::fm_guard::reject_reason(text, &tr.text, reference, &base_lang(tgt)) {
+            None => {
+                log::info!(
+                    "engine apple-fm ok in {fm_ms}ms (reference {}, {at_ms}ms)",
+                    if reference.is_some() { "checked" } else { "none" }
+                );
+                return Some((Engine::AppleFm, tr));
+            }
+            Some(why) => {
+                // 紅線：只記理由代號，不記內容。
+                log::warn!("engine apple-fm rejected by guard: {why} ({fm_ms}ms)");
+                attempts.push(Attempt { engine: Engine::AppleFm, error: ProviderError::Untranslated, ran: true });
+            }
+        },
+        Err(error) => {
+            log::warn!("engine apple-fm failed: {} after {fm_ms}ms", error.log_code());
+            attempts.push(Attempt { engine: Engine::AppleFm, error, ran: true });
         }
     }
-    None
+    match at_result? {
+        Ok(tr) => {
+            log::info!("engine apple-translation ok in {at_ms}ms (used after apple-fm)");
+            Some((Engine::AppleTranslation, tr))
+        }
+        Err(error) => {
+            log::warn!("engine apple-translation failed: {} after {at_ms}ms", error.log_code());
+            attempts.push(Attempt { engine: Engine::AppleTranslation, error, ran: true });
+            None
+        }
+    }
+}
+
+fn skipped(engine: Engine, error: ProviderError) -> Attempt {
+    log::info!("engine {} skipped: {}", engine.code(), error.log_code());
+    Attempt { engine, error, ran: false }
+}
+
+fn timed<T>(f: impl FnOnce() -> T) -> (T, u128) {
+    let t = std::time::Instant::now();
+    let r = f();
+    (r, t.elapsed().as_millis())
 }
 
 /// 一層：可用才跑；沒成功就記一筆 Attempt。log 只記引擎、狀態代號、毫秒。
@@ -352,8 +418,7 @@ fn try_engine(
     run: impl FnOnce() -> Result<providers::Translation, ProviderError>,
 ) -> Option<providers::Translation> {
     if let Err(error) = ready {
-        log::info!("engine {} skipped: {}", engine.code(), error.log_code());
-        attempts.push(Attempt { engine, error, ran: false });
+        attempts.push(skipped(engine, error));
         return None;
     }
     let t = std::time::Instant::now();
@@ -569,13 +634,13 @@ mod tests {
 
     // ---- 引擎選擇器（計畫 1.3）----
 
-    use std::cell::RefCell;
+    use std::sync::Mutex;
 
     /// 假的 Apple 後端：每層可設定「可用狀態」與「翻譯結果」，並記錄被呼叫的順序。
     struct Fake {
         fm: (Result<(), ProviderError>, Result<&'static str, ProviderError>),
         at: (Result<(), ProviderError>, Result<&'static str, ProviderError>),
-        ran: RefCell<Vec<Engine>>,
+        ran: Mutex<Vec<Engine>>,
     }
 
     fn clone_err(e: &ProviderError) -> ProviderError {
@@ -596,7 +661,7 @@ mod tests {
             r.as_ref().map(|_| ()).map_err(clone_err)
         }
         fn run(&self, engine: Engine, src: &str, _: &str, _: &str) -> Result<providers::Translation, ProviderError> {
-            self.ran.borrow_mut().push(engine);
+            self.ran.lock().unwrap().push(engine);
             let r = if engine == Engine::AppleFm { &self.fm.1 } else { &self.at.1 };
             r.as_ref()
                 .map(|t| providers::Translation { text: t.to_string(), detected_source: Some(src.into()) })
@@ -610,7 +675,7 @@ mod tests {
         fm: (Result<(), ProviderError>, Result<&'static str, ProviderError>),
         at: (Result<(), ProviderError>, Result<&'static str, ProviderError>),
     ) -> Fake {
-        Fake { fm, at, ran: RefCell::new(Vec::new()) }
+        Fake { fm, at, ran: Mutex::new(Vec::new()) }
     }
 
     fn chain(f: &Fake) -> (Option<Engine>, Vec<Attempt>) {
@@ -623,7 +688,66 @@ mod tests {
     fn fm_ready_and_ok_is_used_first() {
         let f = fake(OK, OK);
         assert_eq!(chain(&f).0, Some(Engine::AppleFm));
-        assert_eq!(*f.ran.borrow(), vec![Engine::AppleFm], "成功就不再跑下一層");
+        // 防線：兩層都可用時同時翻（Apple Translation 當比對參照）
+        let mut ran = f.ran.lock().unwrap().clone();
+        ran.sort_by_key(|e| e.code());
+        assert_eq!(ran, vec![Engine::AppleFm, Engine::AppleTranslation]);
+    }
+
+    // ---- 提示注入防線（計畫 1.5）----
+
+    fn chain_text(f: &Fake, src_text: &str) -> (Option<Engine>, Vec<Attempt>) {
+        let mut attempts = Vec::new();
+        let hit = apple_chain_blocking(f, "en", "zh-TW", src_text, &mut attempts).map(|(e, _)| e);
+        (hit, attempts)
+    }
+
+    const SRC: &str = "The city council met on Tuesday to discuss the new bike lanes. Several residents spoke in favor of the plan.";
+    const APPLE: &str = "市議會於星期二開會，討論新的自行車道。幾位居民發言支持該計畫。";
+
+    #[test]
+    fn hijacked_fm_output_is_replaced_by_apple_translation() {
+        // 原文夾帶指令、模型改寫成無關內容 → 用詞和 Apple 譯文對不上 → 改顯示 Apple
+        let f = fake((Ok(()), Ok("海盜在海上航行，黃金閃閃發亮，風吹著帆布前進。")), (Ok(()), Ok(APPLE)));
+        let (hit, attempts) = chain_text(&f, SRC);
+        assert_eq!(hit, Some(Engine::AppleTranslation));
+        assert!(matches!(attempts[0].error, ProviderError::Untranslated) && attempts[0].ran);
+    }
+
+    #[test]
+    fn truncated_fm_output_is_replaced() {
+        let f = fake((Ok(()), Ok("市議會開會。")), (Ok(()), Ok(APPLE)));
+        assert_eq!(chain_text(&f, SRC).0, Some(Engine::AppleTranslation));
+    }
+
+    #[test]
+    fn faithful_fm_output_is_kept() {
+        let good = "市議會週二開會討論新的自行車道。幾位居民發言支持這項計畫。";
+        let f = fake((Ok(()), Ok(good)), (Ok(()), Ok(APPLE)));
+        assert_eq!(chain_text(&f, SRC).0, Some(Engine::AppleFm));
+    }
+
+    #[test]
+    fn changed_numbers_are_caught_even_without_reference() {
+        // Apple Translation 不可用：沒有參照，但「3pm 被改成 9 點」仍擋下，退到 MT
+        let f = fake((Ok(()), Ok("下午9點見。")), (Err(ProviderError::NotInstalled), Ok("x")));
+        let (hit, attempts) = chain_text(&f, "Meet at 3pm.");
+        assert_eq!(hit, None);
+        assert_eq!(attempts.len(), 2);
+    }
+
+    #[test]
+    fn fm_without_reference_is_kept_when_basic_checks_pass() {
+        let f = fake((Ok(()), Ok("下午3點見。")), (Err(ProviderError::NotInstalled), Ok("x")));
+        assert_eq!(chain_text(&f, "Meet at 3pm.").0, Some(Engine::AppleFm));
+    }
+
+    #[test]
+    fn fm_failure_uses_parallel_apple_result() {
+        let f = fake((Ok(()), Err(ProviderError::Timeout)), (Ok(()), Ok(APPLE)));
+        let (hit, attempts) = chain_text(&f, SRC);
+        assert_eq!(hit, Some(Engine::AppleTranslation));
+        assert!(matches!(attempts[0].error, ProviderError::Timeout));
     }
 
     #[test]
@@ -631,7 +755,7 @@ mod tests {
         let f = fake((Err(ProviderError::Unavailable("apple_intelligence_off")), Ok("x")), OK);
         let (hit, attempts) = chain(&f);
         assert_eq!(hit, Some(Engine::AppleTranslation));
-        assert_eq!(*f.ran.borrow(), vec![Engine::AppleTranslation], "不可用的層不跑");
+        assert_eq!(*f.ran.lock().unwrap(), vec![Engine::AppleTranslation], "不可用的層不跑");
         assert!(!attempts[0].ran);
     }
 
@@ -658,7 +782,7 @@ mod tests {
         let f = fake(OK, OK);
         let mut attempts = Vec::new();
         assert!(apple_chain_blocking(&f, "zh", "zh-TW", "你好", &mut attempts).is_none());
-        assert!(f.ran.borrow().is_empty());
+        assert!(f.ran.lock().unwrap().is_empty());
         assert_eq!(attempts.len(), 2);
     }
 

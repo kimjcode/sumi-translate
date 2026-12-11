@@ -6,6 +6,7 @@ pub mod apple_ffi;
 pub mod apple_fm;
 pub mod apple_translation;
 pub mod dictionary;
+pub mod fm_guard;
 pub mod llm;
 pub mod mt;
 
