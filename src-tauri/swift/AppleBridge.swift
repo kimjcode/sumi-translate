@@ -237,6 +237,7 @@ private func fmRun(_ t: String, _ x: String, _ ctx: UnsafeMutableRawPointer?, _ 
     let session = await FMWarm.shared.take(t) ?? fmSession(t)
     do {
         // 計畫 1.10：greedy、只用純文字輸出（結構化輸出即使寬鬆仍會誤擋）。
+        // `sampling:` 在 SDK 27 標為 deprecated（改名 samplingMode:），但 SDK 26 只有舊名；為了兩邊都編得過先保留。
         let r = try await session.respond(
             to: fmPrompt(x),
             options: GenerationOptions(sampling: .greedy, maximumResponseTokens: 2000))

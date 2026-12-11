@@ -97,3 +97,4 @@
 - 2026-12-11：1.4 逾時完成。`router::engine_timeout(engine, 字數)`：裝置端模型 3 秒＋15 ms／字（4–15 秒）、Apple Translation 3 秒＋5 ms／字（4–10 秒），依 spike 每字 6–10 ms 推得；全失敗且有逾時時訊息是「再按一次 ⌘C 重試」（1.3 的 `pick_error`）。**未做**：逾時後 Swift 端的生成仍在背景跑（spike 已知會拖慢下一次），之後可加取消（Task cancel）；長文由 1.7 切段處理。100 綠。
 - 2026-12-11：1.5 防線實作完成（`providers/fm_guard.rs` 搬 spike 的數字比對／Dice／`reject_reason` 與測例；`router::apple_chain_blocking` 兩層都可用時用 scoped thread 同時翻，AI 被擋就改顯示 Apple 譯文；Apple 不可用時只做沒翻＋數字檢查）。108 綠。下一步：驗證「AI 譯文長度÷原文長度」替代方案，結果交 Kim。
 - 2026-12-11：1.6 預熱完成。第一下 ⌘C（`monitor` 的 `Press::Started`）呼叫 `router::prewarm`：目標猜配對＝我的語言／固定＝固定目標；`apple_fm::prewarm_maybe` 10 秒閘門、另開執行緒查可用後預熱（Swift 端帶 promptPrefix）。#22 回歸實機測試（預熱後翻韓文 3 次）通過。110 綠。
+- 2026-12-11：1.10 確認完成（隨 1.1 的 Swift 搬移）：`fmModel` 用 `.general`＋`permissiveContentTransformations`、`fmSession` 每次新建且不帶 tools、`fmRun` greedy＋`respond` 純文字、只用 SystemLanguageModel。`GenerationOptions(sampling:)` 在 SDK 27 有 deprecated 警告（新名 `samplingMode:`），為了 SDK 26 能編先保留並加註解。
