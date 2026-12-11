@@ -8,9 +8,13 @@
 //   SUMI_SDK_STRATEGY：SDK ≥ 26.4。
 // TranslationSession.Strategy 是 @available(macOS 26.4)：SDK < 26.4 根本沒有這個型別（編譯期門檻），
 // 執行期也要 macOS ≥ 26.4（執行期門檻）。沒定義時策略切換降級為「一律系統預設」。
+import AppKit
 import Foundation
 import NaturalLanguage
 import Translation
+#if canImport(FoundationModels)
+import FoundationModels
+#endif
 
 public typealias SumiTranslateCallback = @convention(c) (
     UnsafeMutableRawPointer?, Int32, UnsafePointer<CChar>?
@@ -182,6 +186,91 @@ public func sumi_apple_detect_language(_ text: UnsafePointer<CChar>) -> UnsafeMu
     r.processString(String(cString: text))
     guard let (lang, p) = r.languageHypotheses(withMaximum: 1).first, p >= 0.8 else { return nil }
     return strdup(lang.rawValue)
+}
+
+// MARK: - 體感實驗：Apple 裝置端語言模型（Foundation Models）
+// 每次翻譯開一個新 session（翻譯不需要對話記憶），greedy 取樣、寬鬆安全過濾
+// （permissiveContentTransformations：預設過濾會誤擋無害句子，見 private/research-apple-fm.md）。
+// 狀態碼沿用上面 0–4，另加：5 model_unavailable · 6 rate_limited · 7 guardrail · 8 context_exceeded · 9 unsupported_language
+
+/// 0 available · 1 Apple Intelligence 未開 · 2 裝置不支援 · 3 模型未就緒 · 4 其他 · 5 系統或 SDK 太舊
+@_cdecl("sumi_fm_availability")
+public func sumi_fm_availability() -> Int32 {
+    #if canImport(FoundationModels)
+    if #available(macOS 26.0, *) {
+        switch SystemLanguageModel.default.availability {
+        case .available: return 0
+        case .unavailable(.appleIntelligenceNotEnabled): return 1
+        case .unavailable(.deviceNotEligible): return 2
+        case .unavailable(.modelNotReady): return 3
+        default: return 4
+        }
+    }
+    #endif
+    return 5
+}
+
+/// 本 App 此刻是否在前景（NSRunningApplication.isActive）。量背景限速用。
+@_cdecl("sumi_app_is_active")
+public func sumi_app_is_active() -> Int32 {
+    NSRunningApplication.current.isActive ? 1 : 0
+}
+
+#if canImport(FoundationModels)
+private let twTerms = "軟件→軟體、程序→程式、文件(電腦檔案)→檔案、數據→資料、網絡→網路、默認→預設、服務器→伺服器、視頻→影片、信息→訊息、用戶→使用者、質量→品質、設置→設定、菜單→選單、鏈接→連結、內存→記憶體、屏幕→螢幕、激活→啟用、支持→支援、優化→最佳化、打印→列印、項目→專案、接口→介面、登錄→登入、緩存→快取、硬盤→硬碟、在線→線上、搜索→搜尋、代碼→程式碼、函數→函式、卸載→解除安裝、配置→設定"
+
+private func fmInstructions(_ target: String) -> String {
+    let toZh = target.lowercased().hasPrefix("zh")
+    let name = toZh ? "Traditional Chinese as used in Taiwan (zh-TW)" : "English"
+    var s = "You are a translation engine. Translate the text the user gives you into \(name). Translate meaning, not word by word; keep idioms natural. Keep code, file paths, version numbers, product names and identifiers unchanged. Output only the translation: no explanation, no quotes, no preface."
+    if toZh { s += " Use Taiwan wording and Taiwan software terminology, never Mainland China wording. Examples (Mainland→Taiwan): \(twTerms)." }
+    return s
+}
+
+/// 模型偶爾把 prompt 的分隔符一起輸出（研究實測 10/40），去掉頭尾的 <<< >>>。
+private func stripDelimiters(_ s: String) -> String {
+    var t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+    if t.hasPrefix("<<<") { t = String(t.dropFirst(3)) }
+    if t.hasSuffix(">>>") { t = String(t.dropLast(3)) }
+    return t.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+#endif
+
+/// 非同步翻譯（裝置端模型）；回呼格式同 sumi_apple_translate。target 例："zh-TW"、"en"。
+@_cdecl("sumi_fm_translate")
+public func sumi_fm_translate(
+    _ target: UnsafePointer<CChar>, _ text: UnsafePointer<CChar>,
+    _ ctx: UnsafeMutableRawPointer?, _ cb: SumiTranslateCallback
+) {
+    let t = String(cString: target), x = String(cString: text)
+    #if canImport(FoundationModels)
+    if #available(macOS 26.0, *) {
+        Task.detached {
+            let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
+            let session = LanguageModelSession(model: model, instructions: fmInstructions(t))
+            do {
+                let r = try await session.respond(
+                    to: "Text:\n<<<\n\(x)\n>>>",
+                    options: GenerationOptions(sampling: .greedy, maximumResponseTokens: 2000))
+                reply(cb, ctx, kOK, stripDelimiters(r.content))
+            } catch let e as LanguageModelSession.GenerationError {
+                switch e {
+                case .rateLimited: reply(cb, ctx, 6, "rate_limited")
+                case .guardrailViolation: reply(cb, ctx, 7, "guardrail")
+                case .refusal: reply(cb, ctx, 7, "refusal")
+                case .exceededContextWindowSize: reply(cb, ctx, 8, "context_exceeded")
+                case .unsupportedLanguageOrLocale: reply(cb, ctx, 9, "unsupported_language")
+                case .assetsUnavailable: reply(cb, ctx, 5, "assets_unavailable")
+                default: reply(cb, ctx, kOther, "generation_error")
+                }
+            } catch {
+                reply(cb, ctx, kOther, "\(type(of: error))")
+            }
+        }
+        return
+    }
+    #endif
+    reply(cb, ctx, kOSTooOld, "requires macOS 26 and SDK with FoundationModels")
 }
 
 @_cdecl("sumi_apple_free")

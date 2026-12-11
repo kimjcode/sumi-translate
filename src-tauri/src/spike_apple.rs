@@ -24,6 +24,9 @@ extern "C" {
     fn sumi_apple_hans_to_hant_gated(text: *const c_char) -> *mut c_char;
     fn sumi_apple_detect_language(text: *const c_char) -> *mut c_char;
     fn sumi_apple_free(p: *mut c_char);
+    fn sumi_fm_availability() -> i32;
+    fn sumi_app_is_active() -> i32;
+    fn sumi_fm_translate(tgt: *const c_char, text: *const c_char, ctx: *mut c_void, cb: Callback);
 }
 
 /// 策略切換是否生效（SDK ≥ 26.4 編譯 且 執行在 macOS ≥ 26.4）。
@@ -147,6 +150,51 @@ fn translate_wait(
         _ => Err(AppleError::Other(msg)),
     }
 }
+
+/// 體感實驗：Apple 裝置端語言模型的可用狀態（記錄用字串）。
+pub fn fm_availability() -> &'static str {
+    match unsafe { sumi_fm_availability() } {
+        0 => "available",
+        1 => "apple_intelligence_off",
+        2 => "device_not_eligible",
+        3 => "model_not_ready",
+        5 => "os_or_sdk_too_old",
+        _ => "other",
+    }
+}
+
+/// 本 App 此刻是否在前景。
+pub fn app_is_active() -> bool {
+    unsafe { sumi_app_is_active() == 1 }
+}
+
+/// 裝置端模型翻譯，最多等 `limit`。失敗回原因字串（不含原文或譯文）。
+pub fn fm_translate_timeout(tgt: &str, text: &str, limit: std::time::Duration) -> Result<String, String> {
+    let (t, x) = (cstr(tgt), cstr(text));
+    let (tx, rx) = mpsc::channel::<(i32, String)>();
+    let ctx = Box::into_raw(Box::new(tx)) as *mut c_void;
+    unsafe { sumi_fm_translate(t.as_ptr(), x.as_ptr(), ctx, on_done) };
+    match rx.recv_timeout(limit) {
+        Ok((0, out)) => Ok(out),
+        Ok((_, reason)) => Err(reason),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err("timeout".into()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// 實驗引擎：啟動時帶 SUMI_EXPERIMENT_ENGINE=fm 才先走裝置端模型，失敗退回 Apple Translation。
+pub fn fm_engine() -> bool {
+    static FM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FM.get_or_init(|| {
+        let on = std::env::var("SUMI_EXPERIMENT_ENGINE").map(|v| v == "fm").unwrap_or(false);
+        if on {
+            log::info!("spike fm engine: ON availability={}", fm_availability());
+        }
+        on
+    })
+}
+
+const FM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// 丟掉快取 session，下一次呼叫走冷啟動。
 pub fn reset_sessions() {
@@ -309,8 +357,45 @@ pub fn selftest_if_requested() {
                 log::info!("spike_apple idle: done");
             });
         }
+        "fm" => fm_probe(),
         _ => legacy_selftest(idle),
     }
+}
+
+/// 背景限速探測（SUMI_SPIKE_APPLE_SELFTEST=fm）：App 在背景時連續呼叫裝置端模型，
+/// 看會不會被 rate_limited。先連發 SUMI_SPIKE_FM_BURST 次（預設 30），再每隔
+/// SUMI_SPIKE_FM_GAP_SECS 秒（預設 20）呼叫一次，共 SUMI_SPIKE_FM_CALLS 次（預設 90，約 30 分鐘）。
+/// 用的是固定的公開測試句（第三輪題目），不是剪貼簿內容。log 只記狀態、毫秒、前景與否。
+fn fm_probe() {
+    let env = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let (burst, calls, gap) = (env("SUMI_SPIKE_FM_BURST", 30), env("SUMI_SPIKE_FM_CALLS", 90), env("SUMI_SPIKE_FM_GAP_SECS", 20));
+    std::thread::spawn(move || {
+        const TEXTS: [&str; 2] = [
+            "Restore default settings",
+            "WARN [api-server] Connection pool exhausted (64/64); incoming requests are being queued. Consider raising max_connections or shortening the idle timeout.",
+        ];
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        log::info!("spike fm probe: start availability={} burst={burst} calls={calls} gap_secs={gap}", fm_availability());
+        let (mut ok, mut limited, mut other) = (0u32, 0u32, 0u32);
+        for i in 0..(burst + calls) {
+            let phase = if i < burst { "burst" } else { "spaced" };
+            if i >= burst {
+                std::thread::sleep(std::time::Duration::from_secs(gap));
+            }
+            let text = TEXTS[(i % 2) as usize];
+            let active = app_is_active();
+            let t = std::time::Instant::now();
+            let r = fm_translate_timeout("zh-TW", text, FM_TIMEOUT);
+            let ms = t.elapsed().as_millis();
+            let status = match &r {
+                Ok(_) => { ok += 1; "ok".to_string() }
+                Err(e) if e == "rate_limited" => { limited += 1; e.clone() }
+                Err(e) => { other += 1; e.clone() }
+            };
+            log::info!("spike fm probe: i={i} phase={phase} len={} active={active} status={status} ms={ms}", text.chars().count());
+        }
+        log::info!("spike fm probe: done ok={ok} rate_limited={limited} other_errors={other}");
+    });
 }
 
 fn legacy_selftest(idle: u64) {
@@ -499,6 +584,26 @@ pub fn experiment_translate(text: &str, my_lang: &str, counterpart: &str) -> Opt
     let src = detect_source(text);
     let tgt = if src == my { cp.clone() } else { my.clone() };
     let apple = |c: &str| if c == "zh" { "zh-Hant".to_string() } else { c.to_string() };
+    let target = if tgt == my { my_lang.to_string() } else { counterpart.to_string() };
+    if fm_engine() {
+        let fm_tgt = if tgt == "zh" { "zh-TW".to_string() } else { tgt.clone() };
+        let active = app_is_active();
+        let t = std::time::Instant::now();
+        match fm_translate_timeout(&fm_tgt, text, FM_TIMEOUT) {
+            Ok(out) => {
+                let out = if tgt == "zh" { hans_to_hant_gated(&out) } else { out };
+                log::info!(
+                    "spike_apple experiment: engine=apple-fm {}->{} {} chars in {}ms active={active}",
+                    src, tgt, text.chars().count(), t.elapsed().as_millis()
+                );
+                return Some((out, src, target));
+            }
+            Err(reason) => log::warn!(
+                "spike_apple experiment: fm failed (reason={reason}, {}ms, active={active}); fallback to apple-highFidelity",
+                t.elapsed().as_millis()
+            ),
+        }
+    }
     set_strategy(2);
     let t = std::time::Instant::now();
     match translate_blocking_timeout(&apple(&src), &apple(&tgt), text, EXPERIMENT_TIMEOUT) {
@@ -508,7 +613,6 @@ pub fn experiment_translate(text: &str, my_lang: &str, counterpart: &str) -> Opt
                 "spike_apple experiment: engine=apple-highFidelity {}->{} {} chars in {}ms",
                 src, tgt, text.chars().count(), t.elapsed().as_millis()
             );
-            let target = if tgt == my { my_lang.to_string() } else { counterpart.to_string() };
             Some((out, src, target))
         }
         Err(e) => {

@@ -46,6 +46,8 @@ fn build_apple_translation_bridge() {
         .args(["-module-name", "SumiAppleTranslation"])
         // 不讓 autolink 強連 Translation；改在下面以 weak_framework 連。
         .args(["-Xfrontend", "-disable-autolink-framework", "-Xfrontend", "Translation"])
+        // 體感實驗：FoundationModels 同樣 weak link（macOS 26 以前沒有這個 framework）。
+        .args(["-Xfrontend", "-disable-autolink-framework", "-Xfrontend", "FoundationModels"])
         .arg("-o")
         .arg(&lib)
         .arg(&src)
@@ -66,6 +68,7 @@ fn build_apple_translation_bridge() {
     println!("cargo:rustc-link-search=native={}", toolchain_lib.display());
     println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
     println!("cargo:rustc-link-arg=-Wl,-weak_framework,Translation");
+    println!("cargo:rustc-link-arg=-Wl,-weak_framework,FoundationModels");
 }
 
 fn sdk_at_least(version: &str, major: u32, minor: u32) -> bool {
