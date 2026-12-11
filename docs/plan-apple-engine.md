@@ -1,6 +1,6 @@
 # 實作規劃：Apple 本機引擎正式版（草稿，待 Kim 核准）
 
-**狀態：** 規劃，還沒開工。
+**狀態：** 實作中（`feature/apple-engine`）。第一階段進度見下方表格「狀態」欄與交接文件「進度紀錄」。
 **改版：** 2026-12-11 第二版。第一版（2026-12-10）只有 Apple Translation；spike 後續驗證了 Apple 裝置端語言模型（Foundation Models）品質更好，本版改成三層引擎。第一版內容仍適用的部分已併入（決策 B／C／D／F／G、任務 T1–T9、效能 P1–P7、驗證、簽章範圍）。
 **Kim 已拍板（2026-12-11）：** 維持**單一 App**，執行時依機器能力自動選引擎，不另做「AI 模型版」。
 **依據：** `docs/spike-apple-translation.md`（盲評、延遲、背景限速、多語查字、延伸研究）、`docs/spike-apple-translation-handoff.md` 第六節（D14 與 CLAUDE.md 草稿）、`docs/issues.md` #22。
@@ -47,18 +47,18 @@
 
 ## 一、核心引擎（第一階段）
 
-| # | 任務 | 說明 | 主要檔案 | 量 |
-|---|---|---|---|---|
-| 1.1 | Swift 橋接 | 搬移 `AppleTranslation.swift` 與 build.rs 的 SDK 偵測、編譯條件、weak link；Apple Translation session 依語言對快取重用；**所有等待都要有逾時** | `src-tauri/swift/`、`build.rs` | 中 |
-| 1.2 | Rust provider | `providers/apple_fm.rs`、`providers/apple_translation.rs` 實作和 MT 相同的介面；錯誤對應 `ProviderError`（NotInstalled、Unsupported、Unavailable、Timeout、Untranslated），使用者訊息用繁中、講清楚怎麼解 | `providers/` | 中 |
-| 1.3 | 引擎選擇器 | 每次翻譯前先查可用狀態（`SystemLanguageModel.availability`、`LanguageAvailability`），依上表順序退回；快取 key 納入引擎 | `router.rs`、`pipeline.rs` | 中 |
-| 1.4 | 逾時策略 | 依文字長度動態設定；模型卡住時快速換下一個（spike 是固定 15 秒，太長）；Glance 逾時且三層都失敗時顯示「再按一次 ⌘C 重試」 | `providers/`、`router.rs` | 小 |
-| 1.5 | 輸出檢查＋提示注入防線 | 裝置端模型與 Apple Translation **同時翻**，任一條成立就改顯示 Apple 譯文：①看起來沒翻（`looks_untranslated`）②原文數字（含國字＋點／月／日／號）沒全部出現在 AI 譯文 ③AI 譯文不到 Apple 的 0.6 倍 ④用詞重疊 Dice < 0.15（Apple 譯文 ≥20 字才比）。spike 實作：`fm_reject_reason`；驗證：中招 13/13 擋下、正常題組除長文外 0 誤判；Kim 實機 6 段全對。代價：同時跑讓等待平均多約 0.5 秒。**先驗證替代方案**「AI 譯文長度÷原文長度」（不跑 Apple、省 0.5 秒，只適用中英），用新樣本定門檻後再選 | `providers/apple_fm.rs`、`router.rs` | 中 |
-| 1.6 | 預熱 | 雙擊的第一下 ⌘C 就預熱，10 秒內最多一次；裝置端模型的 `prewarm` **必須帶與實際提示一致的 promptPrefix**（issues #22：不帶會讓模型照抄原文） | `monitor/`、`swift/` | 小 |
-| 1.7 | 長文切段 | 裝置端模型 context 有限（macOS 26 約 4K、27 約 8K tokens），超過就依段落切或改走 Apple Translation | `providers/apple_fm.rs` | 中 |
-| 1.8 | 語言判斷 | 決策 C 的純函式 `detect_source(text)`，附單元測試（spike 已有 20 個邊界測例與日韓測例） | `router.rs` | 小 |
-| 1.9 | 繁中後處理 | 決策 F：Big5 閘門＋台灣詞彙表；44 個歧義字和「超时→超時」寫成單元測試 | Swift／Rust 純函式 | 小 |
-| 1.10 | 提示與安全過濾設定 | 裝置端模型用 `permissiveContentTransformations`（預設過濾會誤擋無害句子）、greedy、每次新 session、只用純文字輸出（結構化輸出即使寬鬆仍會誤擋） | `swift/` | 小 |
+| # | 任務 | 說明 | 主要檔案 | 量 | 狀態 |
+|---|---|---|---|---|---|
+| 1.1 | Swift 橋接 | 搬移 `AppleTranslation.swift` 與 build.rs 的 SDK 偵測、編譯條件、weak link；Apple Translation session 依語言對快取重用；**所有等待都要有逾時** | `src-tauri/swift/`、`build.rs` | 中 | 完成（2026-12-11） |
+| 1.2 | Rust provider | `providers/apple_fm.rs`、`providers/apple_translation.rs` 實作和 MT 相同的介面；錯誤對應 `ProviderError`（NotInstalled、Unsupported、Unavailable、Timeout、Untranslated），使用者訊息用繁中、講清楚怎麼解 | `providers/` | 中 | 未開始 |
+| 1.3 | 引擎選擇器 | 每次翻譯前先查可用狀態（`SystemLanguageModel.availability`、`LanguageAvailability`），依上表順序退回；快取 key 納入引擎 | `router.rs`、`pipeline.rs` | 中 | 未開始 |
+| 1.4 | 逾時策略 | 依文字長度動態設定；模型卡住時快速換下一個（spike 是固定 15 秒，太長）；Glance 逾時且三層都失敗時顯示「再按一次 ⌘C 重試」 | `providers/`、`router.rs` | 小 | 未開始 |
+| 1.5 | 輸出檢查＋提示注入防線 | 裝置端模型與 Apple Translation **同時翻**，任一條成立就改顯示 Apple 譯文：①看起來沒翻（`looks_untranslated`）②原文數字（含國字＋點／月／日／號）沒全部出現在 AI 譯文 ③AI 譯文不到 Apple 的 0.6 倍 ④用詞重疊 Dice < 0.15（Apple 譯文 ≥20 字才比）。spike 實作：`fm_reject_reason`；驗證：中招 13/13 擋下、正常題組除長文外 0 誤判；Kim 實機 6 段全對。代價：同時跑讓等待平均多約 0.5 秒。**先驗證替代方案**「AI 譯文長度÷原文長度」（不跑 Apple、省 0.5 秒，只適用中英），用新樣本定門檻後再選 | `providers/apple_fm.rs`、`router.rs` | 中 | 未開始 |
+| 1.6 | 預熱 | 雙擊的第一下 ⌘C 就預熱，10 秒內最多一次；裝置端模型的 `prewarm` **必須帶與實際提示一致的 promptPrefix**（issues #22：不帶會讓模型照抄原文） | `monitor/`、`swift/` | 小 | 未開始 |
+| 1.7 | 長文切段 | 裝置端模型 context 有限（macOS 26 約 4K、27 約 8K tokens），超過就依段落切或改走 Apple Translation | `providers/apple_fm.rs` | 中 | 未開始 |
+| 1.8 | 語言判斷 | 決策 C 的純函式 `detect_source(text)`，附單元測試（spike 已有 20 個邊界測例與日韓測例） | `router.rs` | 小 | 未開始 |
+| 1.9 | 繁中後處理 | 決策 F：Big5 閘門＋台灣詞彙表；44 個歧義字和「超时→超時」寫成單元測試 | Swift／Rust 純函式 | 小 | 未開始 |
+| 1.10 | 提示與安全過濾設定 | 裝置端模型用 `permissiveContentTransformations`（預設過濾會誤擋無害句子）、greedy、每次新 session、只用純文字輸出（結構化輸出即使寬鬆仍會誤擋） | `swift/` | 小 | 未開始 |
 
 順序：1.1 → 1.2 → 1.8 → 1.3 → 1.4 → 1.5 → 1.6 → 1.10 → 1.9 → 1.7。1.8、1.9 是純邏輯，可以先寫測試。
 

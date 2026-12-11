@@ -1,6 +1,8 @@
 //! 服務抽象層：MT / LLM(Gemini) / Dictionary 統一介面。
 //! 外部 API 呼叫只能在這個模組（CLAUDE.md 邊界規則）。
 
+#[allow(dead_code)] // 計畫 1.2／1.3 接入引擎選擇器後拿掉
+pub mod apple_ffi;
 pub mod dictionary;
 pub mod llm;
 pub mod mt;

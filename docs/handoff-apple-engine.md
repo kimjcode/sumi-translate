@@ -90,3 +90,4 @@
 
 - 2026-12-11：交接文件建立；第零節決策全部核准；尚未開 feature 分支。
 - 2026-12-11：開 `feature/apple-engine`（自 master `9ebf96b`）。帶入計畫、交接文件、`spike-apple-translation.md`（D14 證據）與 issues #22；decisions.md 新增 D14、標註部分取代 D1／D6。**CLAUDE.md 修改未完成**：開發 session 改 CLAUDE.md 被權限判定擋下，需 Kim 親自核可或自己改（要改的條文見交接文件「第一步」第 3 點）。
+- 2026-12-11：1.1 Swift 橋接完成。`src-tauri/swift/AppleBridge.swift`（只留正式需要的函式：Translation 翻譯／狀態、FM 可用狀態／翻譯／預熱、Big5 閘門、NL 語言辨識；同步等待一律 2 秒逾時；FM 改非串流 `respond`）、`build.rs`（依 target arch 編、weak link 已用 otool 確認）、`providers/apple_ffi.rs`（安全包裝＋`recv_timeout`）、`tauri.conf.json` 最低系統 12.0。`cargo test --lib` 74 綠。注意：worktree 需要 `src-tauri/resources/ecdict.sqlite` 才編得過（可 `npm run build:dict` 或從主 checkout 複製這個產物）。
