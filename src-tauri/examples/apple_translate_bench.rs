@@ -465,6 +465,19 @@ fn real_main() {
             let reps = a.get(3).and_then(|v| v.parse().ok()).unwrap_or(6);
             apple::fm_rootcause(&texts, reps);
         }
+        // 注入防線驗證：逐段走 experiment_translate（AI＋Apple 同時跑＋比對），log 在 stderr、譯文在 stdout。
+        Some("guard") => {
+            let _ = env_logger::Builder::from_default_env().filter_level(log::LevelFilter::Info).try_init();
+            // 樣本以單獨一行 <<<SAMPLE>>> 分隔（樣本本身可能含 ---）。
+            let raw = std::fs::read_to_string(&a[2]).unwrap();
+            for (i, text) in raw.split("\n<<<SAMPLE>>>\n").map(str::trim).filter(|t| !t.is_empty()).enumerate() {
+                eprintln!("#{i}");
+                match apple::experiment_translate(text, "zh-TW", "en", None) {
+                    Some((t, _, _)) => println!("#{i}\n{t}\n"),
+                    None => println!("#{i}\nNone\n"),
+                }
+            }
+        }
         Some("latency") => latency(&load(&a[2]), &a[3]),
         Some("blind") => blind(&load(&a[2]), &a[3]),
         Some("blind5") => blind5(&load(&a[2]), &a[3]),
