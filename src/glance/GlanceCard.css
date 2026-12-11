@@ -162,3 +162,10 @@
     animation: none;
   }
 }
+
+/* Spike 體感實驗：串流譯文尾端的游標 */
+.glance-translated .brush-cursor {
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+}

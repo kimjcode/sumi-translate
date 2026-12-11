@@ -236,6 +236,57 @@ private func stripDelimiters(_ s: String) -> String {
 }
 #endif
 
+public typealias SumiPartialCallback = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?) -> Void
+
+#if canImport(FoundationModels)
+@available(macOS 26.0, *)
+private func fmModel() -> SystemLanguageModel {
+    SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
+}
+
+/// 預熱好、還沒用過的 session（每個目標語言最多一個，用一次就丟）。
+@available(macOS 26.0, *)
+private actor FMWarm {
+    static let shared = FMWarm()
+    private var ready: [String: LanguageModelSession] = [:]
+    func take(_ t: String) -> LanguageModelSession? { ready.removeValue(forKey: t) }
+    func put(_ t: String, _ s: LanguageModelSession) { ready[t] = s }
+}
+
+@available(macOS 26.0, *)
+private func fmRun(_ t: String, _ x: String, _ ctx: UnsafeMutableRawPointer?,
+                   _ partial: SumiPartialCallback?, _ cb: SumiTranslateCallback) async {
+    let session = await FMWarm.shared.take(t)
+        ?? LanguageModelSession(model: fmModel(), instructions: fmInstructions(t))
+    do {
+        let stream = session.streamResponse(
+            to: "Text:\n<<<\n\(x)\n>>>",
+            options: GenerationOptions(sampling: .greedy, maximumResponseTokens: 2000))
+        var last = ""
+        for try await snap in stream {
+            last = snap.content
+            if let partial {
+                let p = stripDelimiters(last)
+                if !p.isEmpty { p.withCString { partial(ctx, $0) } }
+            }
+        }
+        reply(cb, ctx, kOK, stripDelimiters(last))
+    } catch let e as LanguageModelSession.GenerationError {
+        switch e {
+        case .rateLimited: reply(cb, ctx, 6, "rate_limited")
+        case .guardrailViolation: reply(cb, ctx, 7, "guardrail")
+        case .refusal: reply(cb, ctx, 7, "refusal")
+        case .exceededContextWindowSize: reply(cb, ctx, 8, "context_exceeded")
+        case .unsupportedLanguageOrLocale: reply(cb, ctx, 9, "unsupported_language")
+        case .assetsUnavailable: reply(cb, ctx, 5, "assets_unavailable")
+        default: reply(cb, ctx, kOther, "generation_error")
+        }
+    } catch {
+        reply(cb, ctx, kOther, "\(type(of: error))")
+    }
+}
+#endif
+
 /// 非同步翻譯（裝置端模型）；回呼格式同 sumi_apple_translate。target 例："zh-TW"、"en"。
 @_cdecl("sumi_fm_translate")
 public func sumi_fm_translate(
@@ -245,32 +296,43 @@ public func sumi_fm_translate(
     let t = String(cString: target), x = String(cString: text)
     #if canImport(FoundationModels)
     if #available(macOS 26.0, *) {
-        Task.detached {
-            let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
-            let session = LanguageModelSession(model: model, instructions: fmInstructions(t))
-            do {
-                let r = try await session.respond(
-                    to: "Text:\n<<<\n\(x)\n>>>",
-                    options: GenerationOptions(sampling: .greedy, maximumResponseTokens: 2000))
-                reply(cb, ctx, kOK, stripDelimiters(r.content))
-            } catch let e as LanguageModelSession.GenerationError {
-                switch e {
-                case .rateLimited: reply(cb, ctx, 6, "rate_limited")
-                case .guardrailViolation: reply(cb, ctx, 7, "guardrail")
-                case .refusal: reply(cb, ctx, 7, "refusal")
-                case .exceededContextWindowSize: reply(cb, ctx, 8, "context_exceeded")
-                case .unsupportedLanguageOrLocale: reply(cb, ctx, 9, "unsupported_language")
-                case .assetsUnavailable: reply(cb, ctx, 5, "assets_unavailable")
-                default: reply(cb, ctx, kOther, "generation_error")
-                }
-            } catch {
-                reply(cb, ctx, kOther, "\(type(of: error))")
-            }
-        }
+        Task.detached { await fmRun(t, x, ctx, nil, cb) }
         return
     }
     #endif
     reply(cb, ctx, kOSTooOld, "requires macOS 26 and SDK with FoundationModels")
+}
+
+/// 串流版：每收到一段就以 (ctx, 目前為止的全文) 呼叫 partial，最後照常呼叫 cb。
+/// partial 一定在 cb 之前、同一個 Task 依序呼叫。
+@_cdecl("sumi_fm_translate_stream")
+public func sumi_fm_translate_stream(
+    _ target: UnsafePointer<CChar>, _ text: UnsafePointer<CChar>,
+    _ ctx: UnsafeMutableRawPointer?, _ partial: SumiPartialCallback, _ cb: SumiTranslateCallback
+) {
+    let t = String(cString: target), x = String(cString: text)
+    #if canImport(FoundationModels)
+    if #available(macOS 26.0, *) {
+        Task.detached { await fmRun(t, x, ctx, partial, cb) }
+        return
+    }
+    #endif
+    reply(cb, ctx, kOSTooOld, "requires macOS 26 and SDK with FoundationModels")
+}
+
+/// 預熱：先建好 session 並載入模型，下一次翻譯直接用（非同步，立即返回）。
+@_cdecl("sumi_fm_prewarm")
+public func sumi_fm_prewarm(_ target: UnsafePointer<CChar>) {
+    let t = String(cString: target)
+    #if canImport(FoundationModels)
+    if #available(macOS 26.0, *) {
+        Task.detached {
+            let s = LanguageModelSession(model: fmModel(), instructions: fmInstructions(t))
+            s.prewarm()
+            await FMWarm.shared.put(t, s)
+        }
+    }
+    #endif
 }
 
 @_cdecl("sumi_apple_free")

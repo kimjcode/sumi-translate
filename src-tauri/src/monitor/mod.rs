@@ -155,7 +155,11 @@ fn on_key_down(
             .on_press(Instant::now(), Duration::from_millis(window_ms))
         {
             // 第一次按下：記下複製發生「前」的 changeCount 當基準。
-            Press::Started => baseline_cc.set(pasteboard::change_count()),
+            Press::Started => {
+                baseline_cc.set(pasteboard::change_count());
+                // Spike 體感實驗：第一次 ⌘C 就先預熱裝置端模型（非同步，不阻塞 event tap）。
+                crate::spike_apple::fm_prewarm_maybe();
+            }
             // 雙擊成立：交給主執行緒依「這次有沒有新複製」分流。
             Press::Fired => {
                 log::info!("double Cmd+C detected");

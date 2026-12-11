@@ -5,6 +5,7 @@ import {
   api,
   GlanceState,
   GLANCE_STATE_EVENT,
+  GLANCE_PARTIAL_EVENT,
   GLANCE_WILL_HIDE_EVENT,
   langShortLabel,
 } from "../services/api";
@@ -16,6 +17,8 @@ export default function GlanceCard() {
   const [state, setState] = useState<GlanceState | null>(null);
   const [hiding, setHiding] = useState(false);
   const [stateSeq, setStateSeq] = useState(0);
+  // 串流中的譯文（只在 loading 時顯示；任何新狀態都清掉）。
+  const [partial, setPartial] = useState("");
   const cardRef = useRef<HTMLDivElement>(null);
   const lastActivity = useRef(0);
 
@@ -29,11 +32,14 @@ export default function GlanceCard() {
   useEffect(() => {
     const unlistenState = listen<GlanceState>(GLANCE_STATE_EVENT, (event) => {
       setState(event.payload);
+      setPartial("");
       setHiding(false);
       setStateSeq((n) => n + 1);
     });
     const unlistenHide = listen(GLANCE_WILL_HIDE_EVENT, () => setHiding(true));
+    const unlistenPartial = listen<string>(GLANCE_PARTIAL_EVENT, (event) => setPartial(event.payload));
     return () => {
+      unlistenPartial.then((fn) => fn());
       unlistenState.then((fn) => fn());
       unlistenHide.then((fn) => fn());
     };
@@ -65,7 +71,7 @@ export default function GlanceCard() {
     <div ref={cardRef} className="glance-card" onMouseMove={onMouseMove}>
       {state && (
         <div key={stateSeq} className={`glance-content ${hiding ? "hiding" : "showing"}`}>
-          <GlanceContent state={state} onExpand={handleExpand} />
+          <GlanceContent state={state} partial={partial} onExpand={handleExpand} />
         </div>
       )}
     </div>
@@ -74,9 +80,11 @@ export default function GlanceCard() {
 
 function GlanceContent({
   state,
+  partial,
   onExpand,
 }: {
   state: GlanceState;
+  partial: string;
   onExpand: () => void;
 }) {
   if (state.kind === "secret") {
@@ -118,7 +126,12 @@ function GlanceContent({
         {state.truncated && <span className="truncated-mark">（已截斷）</span>}
       </p>
       <div className="hairline" />
-      {state.kind === "loading" ? (
+      {state.kind === "loading" && partial ? (
+        <p className="glance-translated" lang={state.target_lang}>
+          {partial}
+          <span className="brush-cursor" aria-label="翻譯中" />
+        </p>
+      ) : state.kind === "loading" ? (
         <div className="glance-loading">
           <span className="brush-cursor" aria-label="翻譯中" />
         </div>

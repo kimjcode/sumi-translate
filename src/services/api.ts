@@ -79,6 +79,8 @@ export type GlanceState =
   | { kind: "error"; message: string };
 
 export const GLANCE_STATE_EVENT = "glance://state";
+/** Spike 體感實驗：裝置端模型串流中的譯文（目前為止的全文）。 */
+export const GLANCE_PARTIAL_EVENT = "glance://partial";
 export const GLANCE_WILL_HIDE_EVENT = "glance://will-hide";
 
 export const api = {

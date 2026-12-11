@@ -203,7 +203,7 @@ async fn run_mt(app: &AppHandle, text: String, truncated: bool) -> WbTranslation
     };
     let client = app.state::<WorkbenchState>().dict_client.clone();
     // 走路由層：配對模式會自動解析方向（與 Glance 一致）。
-    match crate::router::translate_routed(&snapshot, provider, &api_key, &client, &text).await {
+    match crate::router::translate_routed(&snapshot, provider, &api_key, &client, &text, None).await {
         Ok(routed) => {
             log::info!(
                 "workbench re-translated {} chars via {} → {}",

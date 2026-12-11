@@ -17,6 +17,8 @@ use crate::settings::{Settings, SettingsState};
 use crate::windows::glance;
 
 pub const STATE_EVENT: &str = "glance://state";
+/// Spike 體感實驗：裝置端模型串流中的譯文（只在 loading 狀態顯示）。
+pub const PARTIAL_EVENT: &str = "glance://partial";
 const CACHE_CAP: usize = 50;
 
 #[derive(Clone, Serialize)]
@@ -197,8 +199,27 @@ fn translate_and_show(app: &AppHandle, text: String, truncated: bool) {
     let client = state.client.clone();
     let app2 = app.clone();
 
+    // 串流譯文：只送給「還是最新那筆、浮窗還開著」的請求，最多每 50ms 一次（最終結果另由 Result 送）。
+    let on_partial: crate::spike_apple::PartialFn = {
+        let app3 = app.clone();
+        let last = Mutex::new(None::<Instant>);
+        Box::new(move |partial: &str| {
+            let state = app3.state::<PipelineState>();
+            if state.request_seq.load(Ordering::SeqCst) != request_id || !glance::is_visible(&app3) {
+                return;
+            }
+            let mut last = last.lock().expect("partial mutex poisoned");
+            if last.is_some_and(|t| t.elapsed().as_millis() < 50) {
+                return;
+            }
+            *last = Some(Instant::now());
+            let _ = app3.emit_to(glance::GLANCE_LABEL, PARTIAL_EVENT, partial.to_string());
+        })
+    };
+
     tauri::async_runtime::spawn(async move {
-        let outcome = run_translation(&settings, provider, &client, &api_key, &text).await;
+        let outcome =
+            run_translation(&settings, provider, &client, &api_key, &text, Some(on_partial)).await;
         let state = app2.state::<PipelineState>();
         if state.request_seq.load(Ordering::SeqCst) != request_id {
             return; // 已有更新的觸發，丟棄這筆結果
@@ -248,6 +269,7 @@ async fn run_translation(
     client: &reqwest::Client,
     api_key: &str,
     text: &str,
+    on_partial: Option<crate::spike_apple::PartialFn>,
 ) -> Result<Routed, String> {
     // 診斷用：記 provider / 模式 / 字元數，不記內容（紅線）。
     log::info!(
@@ -257,7 +279,7 @@ async fn run_translation(
         text.chars().count()
     );
     let started = Instant::now();
-    match router::translate_routed(settings, provider, api_key, client, text).await {
+    match router::translate_routed(settings, provider, api_key, client, text, on_partial).await {
         Ok(routed) => {
             // 紅線：只 log 統計值，不 log 內容。
             log::info!(

@@ -431,7 +431,21 @@ fn real_main() {
         // 體感實驗路徑冒煙：走和 App 相同的 experiment_translate（配對 zh-TW ⇄ en）。
         Some("experiment") => {
             for s in load(&a[2]) {
-                match apple::experiment_translate(&s.text, "zh-TW", "en") {
+                // 帶串流回呼，順便量「第一段譯文出現」與「完成」的時間。
+                let t0 = std::time::Instant::now();
+                let first = std::sync::Arc::new(std::sync::Mutex::new(None::<u128>));
+                let (f2, n) = (first.clone(), std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+                let n2 = n.clone();
+                let cb: apple::PartialFn = Box::new(move |_p: &str| {
+                    f2.lock().unwrap().get_or_insert(t0.elapsed().as_millis());
+                    n2.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                });
+                let r = apple::experiment_translate(&s.text, "zh-TW", "en", Some(cb));
+                eprintln!(
+                    "  first_partial={:?}ms total={}ms partials={}",
+                    first.lock().unwrap(), t0.elapsed().as_millis(), n.load(std::sync::atomic::Ordering::Relaxed)
+                );
+                match r {
                     Some((t, src, tgt)) => println!("[{src}->{tgt}] {t}"),
                     None => println!("None（會改走 MT）"),
                 }

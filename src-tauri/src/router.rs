@@ -65,6 +65,7 @@ pub async fn translate_routed(
     api_key: &str,
     client: &reqwest::Client,
     text: &str,
+    on_partial: Option<crate::spike_apple::PartialFn>,
 ) -> Result<Routed, ProviderError> {
     match settings.lang_mode {
         LangMode::Fixed => {
@@ -84,7 +85,7 @@ pub async fn translate_routed(
             if crate::spike_apple::experiment_enabled() {
                 let (t, m, c) = (text.to_string(), my.clone(), counterpart.clone());
                 if let Ok(Some((out, src, target))) = tauri::async_runtime::spawn_blocking(move || {
-                    crate::spike_apple::experiment_translate(&t, &m, &c)
+                    crate::spike_apple::experiment_translate(&t, &m, &c, on_partial)
                 })
                 .await
                 {

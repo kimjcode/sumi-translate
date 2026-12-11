@@ -27,7 +27,20 @@ extern "C" {
     fn sumi_fm_availability() -> i32;
     fn sumi_app_is_active() -> i32;
     fn sumi_fm_translate(tgt: *const c_char, text: *const c_char, ctx: *mut c_void, cb: Callback);
+    fn sumi_fm_translate_stream(
+        tgt: *const c_char,
+        text: *const c_char,
+        ctx: *mut c_void,
+        partial: PartialCallback,
+        cb: Callback,
+    );
+    fn sumi_fm_prewarm(tgt: *const c_char);
 }
+
+type PartialCallback = extern "C" fn(*mut c_void, *const c_char);
+
+/// 串流譯文回呼：收到「目前為止的全文」。
+pub type PartialFn = Box<dyn Fn(&str) + Send + Sync>;
 
 /// 策略切換是否生效（SDK ≥ 26.4 編譯 且 執行在 macOS ≥ 26.4）。
 pub fn strategy_supported() -> bool {
@@ -180,6 +193,67 @@ pub fn fm_translate_timeout(tgt: &str, text: &str, limit: std::time::Duration) -
         Err(mpsc::RecvTimeoutError::Timeout) => Err("timeout".into()),
         Err(e) => Err(e.to_string()),
     }
+}
+
+struct StreamCtx {
+    tx: mpsc::Sender<(i32, String)>,
+    on_partial: PartialFn,
+}
+
+extern "C" fn on_stream_partial(ctx: *mut c_void, s: *const c_char) {
+    if s.is_null() {
+        return;
+    }
+    // SAFETY: ctx 是 fm_translate_stream_timeout 交出去的 Box<StreamCtx>；Swift 保證 partial 都在 done 之前呼叫，
+    // done（on_stream_done）才釋放它。
+    let c = unsafe { &*(ctx as *const StreamCtx) };
+    (c.on_partial)(&unsafe { CStr::from_ptr(s) }.to_string_lossy());
+}
+
+extern "C" fn on_stream_done(ctx: *mut c_void, code: i32, msg: *const c_char) {
+    // SAFETY: 同上，Swift 端只呼叫一次。
+    let c = unsafe { Box::from_raw(ctx as *mut StreamCtx) };
+    let s = if msg.is_null() { String::new() } else { unsafe { CStr::from_ptr(msg) }.to_string_lossy().into_owned() };
+    let _ = c.tx.send((code, s));
+}
+
+/// 串流版：每段譯文先交給 on_partial，最後回完整譯文。逾時後 Swift 晚到的回呼仍安全（ctx 由 done 釋放）。
+pub fn fm_translate_stream_timeout(
+    tgt: &str,
+    text: &str,
+    limit: std::time::Duration,
+    on_partial: PartialFn,
+) -> Result<String, String> {
+    let (t, x) = (cstr(tgt), cstr(text));
+    let (tx, rx) = mpsc::channel::<(i32, String)>();
+    let ctx = Box::into_raw(Box::new(StreamCtx { tx, on_partial })) as *mut c_void;
+    unsafe { sumi_fm_translate_stream(t.as_ptr(), x.as_ptr(), ctx, on_stream_partial, on_stream_done) };
+    match rx.recv_timeout(limit) {
+        Ok((0, out)) => Ok(out),
+        Ok((_, reason)) => Err(reason),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err("timeout".into()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// 第一次按 ⌘C 時呼叫：fm 模式下預熱「翻成繁中」的 session。10 秒內最多一次（每次複製都會按 ⌘C）。
+pub fn fm_prewarm_maybe() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    if !fm_engine() {
+        return;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if now.saturating_sub(LAST.load(Ordering::Relaxed)) < 10 {
+        return;
+    }
+    LAST.store(now, Ordering::Relaxed);
+    let t = cstr("zh-TW");
+    unsafe { sumi_fm_prewarm(t.as_ptr()) };
+    log::info!("spike fm: prewarm requested");
 }
 
 /// 實驗引擎：啟動時帶 SUMI_EXPERIMENT_ENGINE=fm 才先走裝置端模型，失敗退回 Apple Translation。
@@ -570,7 +644,12 @@ pub fn experiment_enabled() -> bool {
 }
 
 /// 配對模式的 Apple 翻譯。回 (譯文, 偵測來源, 實際目標語言碼)；不適用或失敗回 None。
-pub fn experiment_translate(text: &str, my_lang: &str, counterpart: &str) -> Option<(String, String, String)> {
+pub fn experiment_translate(
+    text: &str,
+    my_lang: &str,
+    counterpart: &str,
+    on_partial: Option<PartialFn>,
+) -> Option<(String, String, String)> {
     let (my, cp) = (base(my_lang), base(counterpart));
     let pair_ok = (my == "zh" && cp == "en") || (my == "en" && cp == "zh");
     // 只接繁中：zh-CN 之類的簡中設定不走實驗。
@@ -589,12 +668,31 @@ pub fn experiment_translate(text: &str, my_lang: &str, counterpart: &str) -> Opt
         let fm_tgt = if tgt == "zh" { "zh-TW".to_string() } else { tgt.clone() };
         let active = app_is_active();
         let t = std::time::Instant::now();
-        match fm_translate_timeout(&fm_tgt, text, FM_TIMEOUT) {
+        let to_zh = tgt == "zh";
+        let first_ms = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let r = match on_partial {
+            Some(cb) => {
+                let (first, t0) = (first_ms.clone(), t);
+                let wrapped: PartialFn = Box::new(move |p: &str| {
+                    let _ = first.compare_exchange(
+                        0,
+                        t0.elapsed().as_millis() as u64,
+                        std::sync::atomic::Ordering::Relaxed,
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                    if to_zh { cb(&hans_to_hant_gated(p)) } else { cb(p) }
+                });
+                fm_translate_stream_timeout(&fm_tgt, text, FM_TIMEOUT, wrapped)
+            }
+            None => fm_translate_timeout(&fm_tgt, text, FM_TIMEOUT),
+        };
+        match r {
             Ok(out) => {
-                let out = if tgt == "zh" { hans_to_hant_gated(&out) } else { out };
+                let out = if to_zh { hans_to_hant_gated(&out) } else { out };
                 log::info!(
-                    "spike_apple experiment: engine=apple-fm {}->{} {} chars in {}ms active={active}",
-                    src, tgt, text.chars().count(), t.elapsed().as_millis()
+                    "spike_apple experiment: engine=apple-fm {}->{} {} chars first_partial={}ms total={}ms active={active}",
+                    src, tgt, text.chars().count(),
+                    first_ms.load(std::sync::atomic::Ordering::Relaxed), t.elapsed().as_millis()
                 );
                 return Some((out, src, target));
             }
