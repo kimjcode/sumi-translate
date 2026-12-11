@@ -2,6 +2,29 @@
 
 > 已拍板的產品/技術決策。改這裡之前先取得共識；PRD/CLAUDE.md 沒寫清楚的，以本檔為準。
 
+## D14 — 單一 App、執行時依機器能力選翻譯引擎（2026-12-11）
+
+**決策：** 不分版本、不拆 App。每次翻譯依機器能力依序嘗試，失敗就換下一個：
+1. Apple 裝置端語言模型（Foundation Models；macOS 26+、M1+、使用者已開 Apple Intelligence）
+2. Apple Translation（macOS 26.4+、語言包已安裝）
+3. Google／DeepL（使用者自填 key）
+
+Glance 與 Workbench 共用這個順序；設定頁顯示目前使用的引擎，可手動指定。
+
+**為什麼：** 免 key 才能降低新使用者門檻；裝置端模型盲評 88%（Google 95%、Apple Translation 73%）；拆成兩個 App 會互搶雙擊 ⌘C 與輔助使用權限、維護成本加倍。
+**證據：** `docs/spike-apple-translation.md`（盲評、延遲、背景 150 次 0 限速、[issues #22](issues.md) 根因與修法）。
+**取捨：** 裝置端模型一段話約 1.5–2.5 秒，比 Apple Translation 慢 0.5–1 秒；要 Apple Intelligence；M1／M2 品質未驗證；預熱必須帶 promptPrefix（#22）；模型輸出要經 `looks_untranslated` 檢查；提示注入以「與 Apple Translation 同時翻＋事後比對」防線緩解（計畫 1.5）。
+**取代：** 部分取代 D1（預設引擎不再固定 Google）、D6（來源語言改本機判斷，不再靠 MT 內建偵測）。
+
+**同批核准（Kim，2026-12-11；細節見 `docs/plan-apple-engine.md` 第零節）：**
+- Glance 可用本機裝置端模型（不打雲端 LLM），要有逾時與退回 Apple Translation 的路徑。
+- **翻譯剪貼簿文字的模型 session 永遠不給工具**（tool calling、檔案、網路、捷徑都不行）；模型輸出只當純文字顯示。
+- 允許 Swift 橋接：build.rs 用 `xcrun swiftc` 編 static lib，Translation／FoundationModels weak link；不加 Swift 套件。
+- 來源語言本機判斷：假名→日、韓文字母→韓、漢字→語法骨架規則（zh／en）、拉丁字母 ≥15 字→NaturalLanguage（信心 ≥0.8）、其餘→en；配對模式「先判斷、只翻一次」。
+- App 最低系統版本 10.13 → 12.0（Swift Concurrency runtime）。
+- 繁中後處理：只轉 Big5 常用字（A440–C67E）以外的字，再套 OpenCC 台灣詞彙表（TWPhrases，Apache-2.0，拿掉「打開」「消息」等一般詞，附授權）。
+- 「送出前過濾機密」對本機引擎照樣套用。
+
 ## D13 — 公開發行走「路線 A」：ad-hoc 簽章 + 公開打包與來源證明（2026-12-10）
 
 第一個公開版 `v0.10.0` 起，用 GitHub Actions 發行：推 `v*` tag → 在 CI 公開打包 → 產生 sha256 與 build provenance → 建立 GitHub Release（`.github/workflows/release.yml`）。做法比照 Farpoint。
@@ -95,6 +118,8 @@
 
 ## D6 — 語言配對模式（2026-06-15）
 
+> **部分被 D14 取代（2026-12-11）**：來源語言改在本機判斷、配對模式「先判斷、只翻一次」；下方「偵測方式＝方案 A」僅在 MT 路徑且本機判斷不可用時參考。
+
 讓目標語言依偵測到的來源自動決定，免反轉鈕、一個設定通吃雙向。邏輯放在語言/路由層（`router.rs`），Glance 與 Workbench 共用。
 
 - **兩種模式（互斥）**：`固定目標語言`（舊行為保留）、`語言配對`（新增）。
@@ -106,6 +131,8 @@
 - 快取鍵改用「路由簽章」（模式 + 語言）而非單一 target，避免不同方向互相污染。
 
 ## D1 — MT provider：Google 預設、DeepL 可切換（2026-06-12）
+
+> **部分被 D14 取代（2026-12-11）**：預設引擎改為依機器能力選（裝置端模型 → Apple Translation → Google／DeepL）。Google 仍是 MT 層的預設、DeepL 可切換。
 
 - `providers/` 以統一 trait（`MtTranslator`）抽象，Google Cloud Translation v2 與 DeepL 各一個 adapter。
 - **Google 為預設**：付費 API 不用使用者內容訓練。
