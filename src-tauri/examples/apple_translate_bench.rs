@@ -440,7 +440,13 @@ fn real_main() {
                     f2.lock().unwrap().get_or_insert(t0.elapsed().as_millis());
                     n2.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 });
-                let r = apple::experiment_translate(&s.text, "zh-TW", "en", Some(cb));
+                // BENCH_NO_STREAM=1：走 App 現在的非串流路徑；BENCH_PREWARM=1：先預熱再翻（模擬第一次 ⌘C）。
+                if std::env::var("BENCH_PREWARM").is_ok() {
+                    apple::fm_prewarm_maybe();
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                }
+                let cb = if std::env::var("BENCH_NO_STREAM").is_ok() { None } else { Some(cb) };
+                let r = apple::experiment_translate(&s.text, "zh-TW", "en", cb);
                 eprintln!(
                     "  first_partial={:?}ms total={}ms partials={}",
                     first.lock().unwrap(), t0.elapsed().as_millis(), n.load(std::sync::atomic::Ordering::Relaxed)

@@ -700,6 +700,27 @@ cd src-tauri && cargo run --release --example apple_translate_bench -- latency .
 - 「雙擊 ⌘C＋Apple 引擎＋免 key」已經有 Ditto、Quick Translate、Pre-Babel Lens，只是入場門檻；市場上沒有「Apple 模型＋可編輯工作台＋字典＋文法」。
 - 其中有幾個靠偵測剪貼簿變化判斷雙擊 ⌘C，不需要輔助使用權限（研究觀察，Sumi 未評估）。
 
+## 多語單字查詢：實測與調查（2026-12-11，兩個 session＋主控盲評）
+
+完整報告：`spike/apple-translation/private/validate-fm-dict.md`、`research-multidict.md`（不進 git）。
+
+**實測：** 日韓法德西各 10 詞＋5 個 ECDICT 沒收的英文詞，共 55 題，每題附所在句子。主控盲評「此句意思」，評分存檔後才打開做法對照與參考答案。
+
+| 做法 | 可接受（55） | 延遲 |
+|---|---|---|
+| **系統資料（NaturalLanguage 原形／詞性、日文讀音）＋整句 Apple Translation 譯文當參考＋模型字義卡** | **46（84%）** | 約 2.4 秒（此句意思約 1.5 秒可先出） |
+| 系統資料＋模型字義卡（不附整句譯文） | 39（71%） | 同上 |
+| 純模型文字說明 | 38（69%） | 0.58 秒 |
+| 純模型結構化字義卡 | 35（64%） | 約 2.4 秒 |
+
+- 四種做法都錯的是慣用語：顔が広い、발이 넓다、tomar el pelo、poser un lapin（全部照字面翻）。
+- 結構化輸出（`@Generable`）即使設寬鬆過濾，165 次中仍有 13 次誤擋正常單字；同樣內容改成純文字輸出 9 題都沒被擋。
+- 模型自己給的讀音不可信（例：手紙→shōkaku）；日文讀音改用系統 `CFStringTokenizer` 轉寫 10/10 正確。NaturalLanguage 的原形／詞性支援法德西，不支援日韓。
+
+**調查：** macOS 系統辭典與中文配對的只有日↔簡中、英↔中、粵↔英；大廠字典用付費授權的出版社資料。可隨 App 散布的外語→中開放資料有 krdict（韓→中，CC BY-SA，可商用）、HanDeDict（德）、CFDICT（法，已停更）、Wiktionary 翻譯欄（繁簡混用），授權都是 share-alike。
+
+**意涵：** 最好的做法是「系統真資料＋整句 Apple Translation 譯文＋模型只負責挑意思」，改用純文字輸出避開誤擋；卡片要標「AI 推測」。慣用語要另外處理（開放字典的片語條目或專門的慣用語提示）。
+
 ## Q5：GitHub Actions 能不能照常產出 DMG 並通過 codesign
 
 ### 結論：可行（已實測）
