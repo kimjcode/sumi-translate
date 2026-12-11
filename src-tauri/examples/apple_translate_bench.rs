@@ -71,7 +71,13 @@ fn pct(v: &[f64], p: f64) -> f64 {
 
 /// Apple 翻譯 + Hans-Hant 後處理。回傳（最終譯文, 後處理是否改動）。
 fn apple_final(s: &Sample) -> Result<(String, bool), apple::AppleError> {
-    let raw = apple::translate_blocking(s.src, s.tgt, &s.text)?;
+    apple_final_zh(s, "zh-Hant")
+}
+
+/// 同 apple_final，但把中文代碼換成 `zh`（例如 zh-TW）。
+fn apple_final_zh(s: &Sample, zh: &str) -> Result<(String, bool), apple::AppleError> {
+    let code = |c: &'static str| if c == "zh-Hant" { zh } else { c };
+    let raw = apple::translate_blocking(code(s.src), code(s.tgt), &s.text)?;
     let fixed = apple::hans_to_hant(&raw);
     let changed = fixed != raw;
     Ok((fixed, changed))
@@ -129,6 +135,59 @@ fn perm(i: usize) -> [usize; 3] {
     let seed: u64 = std::env::var("SUMI_BLIND_SEED").ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
     let x = ((i as u64 + 1) ^ seed).wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
     P[((x >> 33) % 6) as usize]
+}
+
+/// n 元素洗牌（Fisher–Yates，種子 = 段號 ^ SUMI_BLIND_SEED）。
+fn shuffle_n(i: usize, n: usize) -> Vec<usize> {
+    let seed: u64 = std::env::var("SUMI_BLIND_SEED").ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    let mut x = ((i as u64 + 1) ^ seed).wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    let mut v: Vec<usize> = (0..n).collect();
+    for k in (1..n).rev() {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        v.swap(k, ((x >> 33) % (k as u64 + 1)) as usize);
+    }
+    v
+}
+
+/// 五欄盲評：Apple 兩種模式 × 中文代碼 zh-Hant／zh-TW，加上 Google。
+fn blind5(samples: &[Sample], out: &str) {
+    let apple_cols: [(&str, i32, &str); 4] = [
+        ("Apple 低延遲 · zh-Hant", 1, "zh-Hant"),
+        ("Apple 高品質 · zh-Hant", 2, "zh-Hant"),
+        ("Apple 低延遲 · zh-TW", 1, "zh-TW"),
+        ("Apple 高品質 · zh-TW", 2, "zh-TW"),
+    ];
+    let mut cols: Vec<Vec<String>> = vec![vec![]; 5];
+    for (k, (_, strat, zh)) in apple_cols.iter().enumerate() {
+        apple::set_strategy(*strat);
+        for s in samples {
+            cols[k].push(match apple_final_zh(s, zh) {
+                Ok((t, _)) => t,
+                Err(e) => format!("（翻譯失敗：{e:?}）"),
+            });
+        }
+    }
+    for s in samples {
+        let g_tgt = if s.tgt == "zh-Hant" { "zh-TW" } else { "en" };
+        cols[4].push(apple::google_for_bench(&s.text, g_tgt).unwrap_or_else(|e| format!("（翻譯失敗：{e}）")));
+    }
+    let names: Vec<&str> = apple_cols.iter().map(|c| c.0).chain(["Google"]).collect();
+    let labels = ["A", "B", "C", "D", "E"];
+    let mut md = String::from("# 盲評表（五欄，A–E 順序每段隨機）\n\n");
+    let mut key = String::from("# 解盲對照（評完再開）\n\n| # | 方向 | A | B | C | D | E |\n|---|---|---|---|---|---|---|\n");
+    for (i, s) in samples.iter().enumerate() {
+        let p = shuffle_n(i, 5);
+        let _ = write!(md, "## {}\n\n**原文**\n\n```\n{}\n```\n\n", i + 1, s.text);
+        for (slot, &eng) in p.iter().enumerate() {
+            let _ = write!(md, "**{}**\n\n```\n{}\n```\n\n", labels[slot], cols[eng][i]);
+        }
+        md.push_str("---\n\n");
+        let _ = writeln!(key, "| {} | {} | {} |", i + 1, dir(s), p.iter().map(|&e| names[e]).collect::<Vec<_>>().join(" | "));
+    }
+    std::fs::create_dir_all(out).unwrap();
+    std::fs::write(format!("{out}/blind.md"), md).unwrap();
+    std::fs::write(format!("{out}/blind-key.md"), key).unwrap();
+    eprintln!("wrote {out}/blind.md and {out}/blind-key.md");
 }
 
 fn blind(samples: &[Sample], out: &str) {
@@ -345,7 +404,7 @@ fn real_main() {
     match a.get(1).map(String::as_str) {
         Some("status") => {
             println!("strategy_supported: {}", apple::strategy_supported());
-            for (s, t) in [("en", "zh-Hant"), ("zh-Hant", "en"), ("en", "xx")] {
+            for (s, t) in [("en", "zh-Hant"), ("zh-Hant", "en"), ("en", "zh-TW"), ("zh-TW", "en"), ("en", "xx")] {
                 println!("{s}->{t}: {:?}", apple::status(s, t));
             }
         }
@@ -371,7 +430,8 @@ fn real_main() {
         }
         Some("latency") => latency(&load(&a[2]), &a[3]),
         Some("blind") => blind(&load(&a[2]), &a[3]),
+        Some("blind5") => blind5(&load(&a[2]), &a[3]),
         Some("long") => long(&load_long(&a[2]), &a[3]),
-        _ => eprintln!("usage: status | show <samples> | latency <samples> <out> | blind <samples> <out> | long <long-samples> <out>"),
+        _ => eprintln!("usage: status | show <samples> | latency <samples> <out> | blind <samples> <out> | blind5 <samples> <out> | long <long-samples> <out>"),
     }
 }

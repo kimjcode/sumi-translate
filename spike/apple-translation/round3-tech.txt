@@ -1,0 +1,59 @@
+@en>zh-Hant
+Flaky test, not a regression.
+---
+@en>zh-Hant
+Revert the hotfix from Friday; it broke the retry logic for uploads larger than 2 GB. We'll ship a proper fix behind a feature flag next sprint.
+---
+@en>zh-Hant
+I can repro this on the nightly build but not on stable. Looks like a race condition when two tabs write to the same file at once. Can someone with a Windows box confirm?
+---
+@en>zh-Hant
+Restore default settings
+---
+@en>zh-Hant
+WARN [api-server] Connection pool exhausted (64/64); incoming requests are being queued. Consider raising max_connections or shortening the idle timeout.
+---
+@en>zh-Hant
+Returns a paginated list of projects. Pass the cursor from the previous response to fetch the next page. This endpoint is deprecated and will be removed in v3; migrate to /v2/workspaces instead.
+---
+@en>zh-Hant
+Action items: Lena to triage the backlog before Thursday; Omar to check whether the throughput drop is caused by the new serializer. Decision: we will not block the release on the dashboard bugs.
+---
+@en>zh-Hant
+Fixed an issue where the setup program would hang if the default printer was offline. Improved scrolling performance when opening large documents.
+---
+@en>zh-Hant
+Thanks for reaching out! It sounds like your local data didn't sync before the update because the network connection dropped. Please don't uninstall the app yet — your data should still be on the device, and our support team can help you recover it.
+---
+@en>zh-Hant
+Video call quality
+---
+@en>zh-Hant
+Nit: this function is doing too much. Consider extracting the parsing into a helper and adding a unit test for the edge case where the input is an empty string.
+---
+@en>zh-Hant
+Root cause: a config change was rolled out to all regions at once instead of being staged. The rollback took 40 minutes because the previous artifact had already been garbage-collected.
+---
+@en>zh-Hant
+The board fails to boot when the USB hub draws too much current. We suspect a brown-out on the 3.3 V rail; please re-test with the firmware build that has the watchdog disabled.
+---
+@en>zh-Hant
+Smoke tests passed, but the load test shows p99 latency climbing above 800 ms and memory usage growing steadily once we hit 2,000 concurrent users. Could be a leak; let's not sign off until we find the bottleneck.
+---
+@en>zh-Hant
+We're descoping offline mode from the MVP. It's still on the roadmap, but the team agreed that the onboarding flow is the bigger blocker for adoption.
+---
+@zh-Hant>en
+記憶體不足
+---
+@zh-Hant>en
+這支程式在背景執行時會一直佔用網路頻寬，麻煩幫我確認是不是重試機制沒有設上限。
+---
+@zh-Hant>en
+這版先不要上線，QA 回報還有兩個卡關的 bug 沒修，預計下週二再重新排程。
+---
+@zh-Hant>en
+請把測試用的資料庫改回預設設定，伺服器重開機後再跑一次整合測試，結果貼在這張單底下。
+---
+@zh-Hant>en
+您好，造成不便深感抱歉。這個問題已在 3.2.1 版修正，請至設定頁面點選「檢查更新」，更新完成後重新登入即可。
