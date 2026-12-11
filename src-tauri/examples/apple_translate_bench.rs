@@ -457,6 +457,14 @@ fn real_main() {
                 }
             }
         }
+        // 根因探測（和 App 的 SUMI_SPIKE_APPLE_SELFTEST=fmrc 同一支函式），結果印在 stderr 的 log。
+        Some("fmrc") => {
+            let _ = env_logger::Builder::from_default_env().filter_level(log::LevelFilter::Info).try_init();
+            let texts: Vec<String> = std::fs::read_to_string(&a[2]).unwrap()
+                .split("\n---\n").map(|s| s.trim_end_matches('\n').to_string()).filter(|s| !s.trim().is_empty()).collect();
+            let reps = a.get(3).and_then(|v| v.parse().ok()).unwrap_or(6);
+            apple::fm_rootcause(&texts, reps);
+        }
         Some("latency") => latency(&load(&a[2]), &a[3]),
         Some("blind") => blind(&load(&a[2]), &a[3]),
         Some("blind5") => blind5(&load(&a[2]), &a[3]),

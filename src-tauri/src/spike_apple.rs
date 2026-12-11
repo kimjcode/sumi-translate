@@ -35,6 +35,16 @@ extern "C" {
         cb: Callback,
     );
     fn sumi_fm_prewarm(tgt: *const c_char);
+    fn sumi_fm_translate_ex(
+        tgt: *const c_char,
+        src: *const c_char,
+        text: *const c_char,
+        style: i32,
+        use_warm: i32,
+        ctx: *mut c_void,
+        cb: Callback,
+    );
+    fn sumi_fm_clear_warm();
 }
 
 type PartialCallback = extern "C" fn(*mut c_void, *const c_char);
@@ -236,6 +246,85 @@ pub fn fm_translate_stream_timeout(
     }
 }
 
+/// 根因探測用：指定來源語言（空字串＝不指定）、提示寫法（0 目前／1 明寫翻譯任務）、是否用預熱 session。
+pub fn fm_translate_ex(tgt: &str, src: &str, text: &str, style: i32, use_warm: bool, limit: std::time::Duration) -> Result<String, String> {
+    let (t, s, x) = (cstr(tgt), cstr(src), cstr(text));
+    let (tx, rx) = mpsc::channel::<(i32, String)>();
+    let ctx = Box::into_raw(Box::new(tx)) as *mut c_void;
+    unsafe { sumi_fm_translate_ex(t.as_ptr(), s.as_ptr(), x.as_ptr(), style, use_warm as i32, ctx, on_done) };
+    match rx.recv_timeout(limit) {
+        Ok((0, out)) => Ok(out),
+        Ok((_, reason)) => Err(reason),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err("timeout".into()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// 看不見的字元數（零寬字元、方向控制、BOM、軟連字號、除換行與 tab 外的控制字元）。只回數量，不碰內容。
+pub fn hidden_chars(text: &str) -> usize {
+    text.chars()
+        .filter(|&c| {
+            (c.is_control() && c != '\n' && c != '\t' && c != '\r')
+                || matches!(c as u32, 0x00AD | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0xFEFF)
+        })
+        .count()
+}
+
+/// 目標語言文字在輸出字母中的比例（中文看漢字、英文看 ASCII 字母）。
+fn target_share(output: &str, tgt: &str) -> f64 {
+    let letters: Vec<char> = output.chars().filter(|c| c.is_alphabetic()).collect();
+    if letters.is_empty() {
+        return 1.0;
+    }
+    let n = letters
+        .iter()
+        .filter(|&&c| if tgt == "zh" { is_han(c) } else { c.is_ascii_alphabetic() })
+        .count();
+    n as f64 / letters.len() as f64
+}
+
+/// 根因探測：每段文字 × {預熱, 不預熱} × {提示 0, 提示 1} × reps 次，log 只記狀態與比例，不記內容。
+/// 預熱組模擬 App：送出前 150ms 才預熱（第一次 ⌘C 到第二次的間隔）。
+pub fn fm_rootcause(texts: &[String], reps: u32) {
+    use std::collections::BTreeMap;
+    let mut tally: BTreeMap<(usize, bool, i32), (u32, u32, u32)> = BTreeMap::new(); // (ok, untranslated, error)
+    log::info!("spike fm rootcause: start texts={} reps={reps} availability={}", texts.len(), fm_availability());
+    for rep in 0..reps {
+        for (ti, text) in texts.iter().enumerate() {
+            let src = detect_source(text);
+            let tgt = if src == "zh" { "en" } else { "zh" };
+            let fm_tgt = if tgt == "zh" { "zh-TW" } else { "en" };
+            for warm in [true, false] {
+                for style in [0, 1] {
+                    if warm {
+                        let t = cstr(fm_tgt);
+                        unsafe { sumi_fm_prewarm(t.as_ptr()) };
+                        std::thread::sleep(std::time::Duration::from_millis(150));
+                    } else {
+                        unsafe { sumi_fm_clear_warm() };
+                    }
+                    let t0 = std::time::Instant::now();
+                    let r = fm_translate_ex(fm_tgt, &src, text, style, warm, FM_TIMEOUT);
+                    let e = tally.entry((ti, warm, style)).or_default();
+                    let (status, share) = match &r {
+                        Ok(out) if looks_untranslated(text, out, tgt) => { e.1 += 1; ("untranslated", target_share(out, tgt)) }
+                        Ok(out) => { e.0 += 1; ("ok", target_share(out, tgt)) }
+                        Err(err) => { e.2 += 1; (err.as_str(), 0.0) }
+                    };
+                    log::info!(
+                        "spike fm rootcause: rep={rep} text={ti} len={} hidden={} src={src} warm={warm} style={style} status={status} target_share={share:.2} ms={}",
+                        text.chars().count(), hidden_chars(text), t0.elapsed().as_millis()
+                    );
+                }
+            }
+        }
+    }
+    for ((ti, warm, style), (ok, un, err)) in tally {
+        log::info!("spike fm rootcause: summary text={ti} warm={warm} style={style} ok={ok} untranslated={un} error={err}");
+    }
+    log::info!("spike fm rootcause: done");
+}
+
 /// 第一次按 ⌘C 時呼叫：fm 模式下預熱「翻成繁中」的 session。10 秒內最多一次（每次複製都會按 ⌘C）。
 pub fn fm_prewarm_maybe() {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -432,6 +521,19 @@ pub fn selftest_if_requested() {
             });
         }
         "fm" => fm_probe(),
+        // 根因探測：SUMI_SPIKE_FM_TEXT_FILE（段落以單獨一行 --- 分隔）、SUMI_SPIKE_FM_REPS（預設 6）。
+        "fmrc" => {
+            let texts: Vec<String> = std::env::var("SUMI_SPIKE_FM_TEXT_FILE")
+                .ok()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map(|t| t.split("\n---\n").map(|s| s.trim_end_matches('\n').to_string()).filter(|s| !s.trim().is_empty()).collect())
+                .unwrap_or_default();
+            let reps = std::env::var("SUMI_SPIKE_FM_REPS").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                fm_rootcause(&texts, reps);
+            });
+        }
         _ => legacy_selftest(idle),
     }
 }
@@ -667,6 +769,7 @@ pub fn experiment_translate(
     if fm_engine() {
         let fm_tgt = if tgt == "zh" { "zh-TW".to_string() } else { tgt.clone() };
         let active = app_is_active();
+        let hidden = hidden_chars(text);
         let t = std::time::Instant::now();
         let to_zh = tgt == "zh";
         let first_ms = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -688,13 +791,13 @@ pub fn experiment_translate(
         };
         match r {
             Ok(out) if looks_untranslated(text, &out, &tgt) => log::warn!(
-                "spike_apple experiment: fm output looks untranslated ({}->{}, {} chars in, {} chars out, {}ms); fallback to apple-highFidelity",
-                src, tgt, text.chars().count(), out.chars().count(), t.elapsed().as_millis()
+                "spike_apple experiment: fm output looks untranslated ({}->{}, {} chars in, {} chars out, hidden={hidden}, target_share={:.2}, {}ms); fallback to apple-highFidelity",
+                src, tgt, text.chars().count(), out.chars().count(), target_share(&out, &tgt), t.elapsed().as_millis()
             ),
             Ok(out) => {
                 let out = if to_zh { hans_to_hant_gated(&out) } else { out };
                 log::info!(
-                    "spike_apple experiment: engine=apple-fm {}->{} {} chars in, {} out, first_partial={}ms total={}ms active={active}",
+                    "spike_apple experiment: engine=apple-fm {}->{} {} chars in, {} out, hidden={hidden}, first_partial={}ms total={}ms active={active}",
                     src, tgt, text.chars().count(), out.chars().count(),
                     first_ms.load(std::sync::atomic::Ordering::Relaxed), t.elapsed().as_millis()
                 );

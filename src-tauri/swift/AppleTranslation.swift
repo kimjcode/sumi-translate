@@ -251,16 +251,31 @@ private actor FMWarm {
     private var ready: [String: LanguageModelSession] = [:]
     func take(_ t: String) -> LanguageModelSession? { ready.removeValue(forKey: t) }
     func put(_ t: String, _ s: LanguageModelSession) { ready[t] = s }
+    func clear() { ready.removeAll() }
+}
+
+/// 使用者訊息的固定開頭；預熱時也用這段當 promptPrefix。
+private let fmPromptPrefix = "Text:\n<<<\n"
+
+/// 送給模型的使用者訊息。style 0：只有分隔符包住的原文（目前做法）；
+/// style 1：每次都寫明「把下面這段〈來源語言〉翻成〈目標語言〉」，並說明可能是殘缺片段、不要續寫或改寫。
+private func fmPrompt(_ t: String, _ source: String?, _ x: String, _ style: Int32) -> String {
+    guard style == 1 else { return "\(fmPromptPrefix)\(x)\n>>>" }
+    let en = Locale(identifier: "en")
+    let src = source.flatMap { en.localizedString(forLanguageCode: $0) } ?? "the source language"
+    let tgt = t.lowercased().hasPrefix("zh") ? "Traditional Chinese as used in Taiwan" : "English"
+    return "Translate the following \(src) text into \(tgt). It may be an incomplete fragment copied from a longer text: translate exactly what is there, do not continue, complete or rewrite it in \(src).\n<<<\n\(x)\n>>>"
 }
 
 @available(macOS 26.0, *)
 private func fmRun(_ t: String, _ x: String, _ ctx: UnsafeMutableRawPointer?,
-                   _ partial: SumiPartialCallback?, _ cb: SumiTranslateCallback) async {
-    let session = await FMWarm.shared.take(t)
-        ?? LanguageModelSession(model: fmModel(), instructions: fmInstructions(t))
+                   _ partial: SumiPartialCallback?, _ cb: SumiTranslateCallback,
+                   source: String? = nil, style: Int32 = 0, useWarm: Bool = true) async {
+    let warm = useWarm ? await FMWarm.shared.take(t) : nil
+    let session = warm ?? LanguageModelSession(model: fmModel(), instructions: fmInstructions(t))
     do {
         let stream = session.streamResponse(
-            to: "Text:\n<<<\n\(x)\n>>>",
+            to: fmPrompt(t, source, x, style),
             options: GenerationOptions(sampling: .greedy, maximumResponseTokens: 2000))
         var last = ""
         for try await snap in stream {
@@ -320,6 +335,37 @@ public func sumi_fm_translate_stream(
     reply(cb, ctx, kOSTooOld, "requires macOS 26 and SDK with FoundationModels")
 }
 
+/// 根因探測用：可指定來源語言、提示寫法、是否使用預熱好的 session。
+@_cdecl("sumi_fm_translate_ex")
+public func sumi_fm_translate_ex(
+    _ target: UnsafePointer<CChar>, _ source: UnsafePointer<CChar>, _ text: UnsafePointer<CChar>,
+    _ style: Int32, _ useWarm: Int32,
+    _ ctx: UnsafeMutableRawPointer?, _ cb: SumiTranslateCallback
+) {
+    let t = String(cString: target), src = String(cString: source), x = String(cString: text)
+    #if canImport(FoundationModels)
+    if #available(macOS 26.0, *) {
+        Task.detached {
+            await fmRun(t, x, ctx, nil, cb, source: src.isEmpty ? nil : src, style: style, useWarm: useWarm != 0)
+        }
+        return
+    }
+    #endif
+    reply(cb, ctx, kOSTooOld, "requires macOS 26 and SDK with FoundationModels")
+}
+
+/// 丟掉所有預熱好的 session（根因探測的「不預熱」組用）。同步。
+@_cdecl("sumi_fm_clear_warm")
+public func sumi_fm_clear_warm() {
+    #if canImport(FoundationModels)
+    if #available(macOS 26.0, *) {
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached { await FMWarm.shared.clear(); sem.signal() }
+        sem.wait()
+    }
+    #endif
+}
+
 /// 預熱：先建好 session 並載入模型，下一次翻譯直接用（非同步，立即返回）。
 @_cdecl("sumi_fm_prewarm")
 public func sumi_fm_prewarm(_ target: UnsafePointer<CChar>) {
@@ -328,7 +374,9 @@ public func sumi_fm_prewarm(_ target: UnsafePointer<CChar>) {
     if #available(macOS 26.0, *) {
         Task.detached {
             let s = LanguageModelSession(model: fmModel(), instructions: fmInstructions(t))
-            s.prewarm()
+            // 一定要帶 promptPrefix，而且要和實際送出的開頭一致（fmPrompt style 0）。
+            // 不帶前綴的 prewarm() 會讓這個 session 之後常把原文照抄或改寫成原語言（issues #22，已實測重現）。
+            s.prewarm(promptPrefix: Prompt(fmPromptPrefix))
             await FMWarm.shared.put(t, s)
         }
     }

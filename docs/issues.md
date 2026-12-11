@@ -147,34 +147,8 @@
 
 ## Spike · Apple 裝置端模型（spike/apple-translation）
 
-### 22. 裝置端模型偶爾把原文照抄成「譯文」
-- **症狀**：實驗版（`SUMI_EXPERIMENT_ENGINE=fm`）翻韓文、印地文段落時，Glance 標「KO → 繁中」，譯文欄卻是原文；再按一次因快取仍是原文。
-- **根因**：模型回傳成功但內容沒翻（log 有成功紀錄）。同樣文字在 CLI 用不同空白、預熱與否各跑兩輪都正常，觸發條件未確認（懷疑與 App 內預熱時機或系統當下狀態有關）。
-- **修法**：加 `looks_untranslated`：輸出空白、與原文相同，或目標中文但漢字不到三成（目標英文則 ASCII 字母不到一半）→ 視為失敗，改走 Apple Translation；log 記輸入／輸出字數（不記內容）以便追查。
-- **狀態**：Mitigated（74 個單元測試綠；根因待再現）
-
-## 已知取捨與排查線索（非缺陷 · 對應 audit L2/L3）
-
-> 這節記「已知、目前可接受、不打算改」的點，避免日後被當新 bug 重查。
-> 與上方缺陷分開：這裡沒有「要修」的動作，只留線索。
-
-### L2. 過濾層「寧可錯殺」的已知誤判樣本（符合 D3，不改程式）
-- **位置**：`monitor/filter.rs:107-130`（`is_long_hex` / `is_password_like`）。
-- **現象**：以下正常內容會被判為 `Secret` 而**靜默不翻**（浮窗顯示「已略過可能的機密內容」）：
-  - 純 40 碼 SHA-1（如 git commit hash）→ 命中 `is_long_hex`（≥32 碼 hex）。
-  - 含連字號的 UUID（如 `550e8400-e29b-41d4-a716-446655440000`）→ 同時含數字＋符號＋字母，命中 `is_password_like` 通用密碼樣式。
-- **取捨**：這是 [D3](decisions.md)「機密寧可錯殺、其餘寧可放行」的**刻意取捨**，不是 bug。誤殺的代價是「該段不翻」，遠小於漏放真機密。
-- **狀態**：Accepted（不改）。若日後有人回報「commit hash／UUID 不翻」，先對照本筆，別當新 bug 重查根因。
-
-### L3. `change_count()` 在 event-tap 背景執行緒讀 NSPasteboard（低風險）
-- **位置**：`monitor/pasteboard.rs:18-20`（讀 `changeCount`）＋ `monitor/mod.rs:128`（在 event-tap callback 執行緒呼叫）。
-- **現象**：`changeCount()` 於 CGEventTap 的背景執行緒讀取 `NSPasteboard.generalPasteboard`。NSPasteboard **並非保證 thread-safe**；clipboard manager 慣例上會背景輪詢 `changeCount`，故目前評估低風險、可接受，未改。
-- **狀態**：Accepted（不改）。**排查線索**：若日後出現詭異的 `changeCount` 行為（D8 的「有/無新複製」分流誤判、讀到舊值、偶發 crash），把「背景執行緒讀 NSPasteboard」列為第一個懷疑點，考慮改到主執行緒讀或加同步。
-
-### 12. Glance 空白白框卡在最上層，Esc／點外面／閒置都關不掉
-- **症狀**：2026-11-30 開蓋（09:16 完整喚醒，前晚闔蓋過夜）後，畫面出現 340 寬、白底圓角陰影但內容全空的方塊，置頂、不能拖、關不掉；再雙擊 ⌘C 翻一個字後消失。首次遇到。
-- **懷疑**：空白＝內容已套 `.hiding`（opacity 0）但卡片仍在 → `hide()` 已把 `visible` 旗標設 false，延遲 130ms 的 `orderOut` 卻沒生效（疑似闔蓋睡眠／DarkWake 期間執行）。Esc、點外面、閒置計時都以旗標為準 → 全部跳過而卡住；新的 show 把旗標設回 true 才恢復。
-- **根因**：未確認（當時 release 版 env_logger 只寫 stderr，無 log 可查）。
-- **觀察手段**：release 版 log 改寫 `~/Library/Logs/Sumi/sumi.log`；show/hide/orderOut 皆記錄（含呼叫來源）。再發生時找 `STUCK` 字樣：`glance show: was STUCK` = 證實卡住狀態；`orderOut ... STILL visible` = orderOut 有跑但沒生效；若卡住前最後一筆是 `fading out` 而無 `orderOut` = 主執行緒那步根本沒跑。
-- **修法**：暫不修，先觀察；候選修法：`hide()` 不依旗標一律 `orderOut`、關閉判斷改看實際可見性、喚醒時強制收掉、選單列加「隱藏浮窗」。
-- **狀態**：Observing
+### 22. 裝置端模型把原文照抄或改寫成原語言當「譯文」
+- **症狀**：實驗版（`SUMI_EXPERIMENT_ENGINE=fm`）翻韓文、印地文段落時，Glance 標「KO → 繁中」，譯文欄卻是原文或韓文改寫；再按一次因快取仍是原文。
+- **根因**：第一次 ⌘C 的預熱呼叫了不帶前綴的 `LanguageModelSession.prewarm()`；用這種預熱過的 session 翻譯，長段落幾乎都不翻。根因探測（4 段文字 × 預熱與否 × 2 種提示 × 4 次）：不預熱 32/32 正常、預熱 5/32 正常；單獨腳本再細分：事先建 session 不預熱正常、`prewarm(promptPrefix:)` 正常，只有無前綴 `prewarm()` 出錯（等 2 秒再送也一樣）。CLI 先前沒重現是因為測試沒走到預熱過的 session。
+- **修法**：預熱改成 `prewarm(promptPrefix:)`，前綴與實際送出的提示開頭一致（`fmPromptPrefix`）。修正後同組探測 64/64 正常。另保留 `looks_untranslated` 防呆（輸出空白、等於原文、或目標語言文字比例過低 → 改走 Apple Translation），log 記輸入／輸出字數與比例、不記內容。
+- **狀態**：Fixed（CLI 探測 64/64；待 Kim 實機確認）
