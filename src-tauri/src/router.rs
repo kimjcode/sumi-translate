@@ -28,6 +28,8 @@ pub struct Routed {
     pub text: String,
     pub detected_source: Option<String>,
     pub target_lang: String,
+    /// 實際翻譯的引擎名稱（spike 實驗：Apple 時為 Some("Apple")；None = 設定的 MT）。
+    pub engine: Option<String>,
 }
 
 /// 取語言碼的「基底語言」：去掉地區、轉小寫。`zh-TW`→`zh`、`EN-US`→`en`、`ZH`→`zh`。
@@ -72,6 +74,7 @@ pub async fn translate_routed(
                 text: t.text,
                 detected_source: t.detected_source,
                 target_lang: settings.target_lang.clone(),
+                engine: None,
             })
         }
         LangMode::Pairing => {
@@ -85,7 +88,16 @@ pub async fn translate_routed(
                 })
                 .await
                 {
-                    return Ok(Routed { text: out, detected_source: Some(src), target_lang: target });
+                    return Ok(Routed {
+                        text: out,
+                        detected_source: Some(src),
+                        target_lang: target,
+                        engine: Some("Apple".into()),
+                    });
+                }
+                // Apple 不能用、又沒有 key（新使用者）→ 提示填 key，不拿空 key 打 MT。
+                if api_key.is_empty() {
+                    return Err(ProviderError::MissingKey);
                 }
             }
             // 先翻成「我的語言」。
@@ -98,12 +110,14 @@ pub async fn translate_routed(
                     text: second.text,
                     detected_source: first.detected_source,
                     target_lang: counterpart.clone(),
+                    engine: None,
                 })
             } else {
                 Ok(Routed {
                     text: first.text,
                     detected_source: first.detected_source,
                     target_lang: my.clone(),
+                    engine: None,
                 })
             }
         }

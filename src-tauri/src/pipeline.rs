@@ -155,21 +155,27 @@ fn translate_and_show(app: &AppHandle, text: String, truncated: bool) {
                 detected_source: hit.detected_source,
                 truncated,
                 target_lang: hit.target_lang,
-                provider: provider.display_name().into(),
+                provider: hit.engine.unwrap_or_else(|| provider.display_name().into()),
             },
         );
         return;
     }
 
     // 取 API key（走記憶體快取，第一次才讀 Keychain）。沒 key 直接顯示提示，不進 loading。
-    let Some(api_key) = app.state::<SettingsState>().api_key(provider) else {
-        show(
-            app,
-            GlanceMsg::Error {
-                message: providers::ProviderError::MissingKey.user_message(provider),
-            },
-        );
-        return;
+    // Spike 實驗：Apple 可用時，沒 key 也先試 Apple（空 key；Apple 失敗時 router 回 MissingKey）。
+    let apple_first = crate::spike_apple::experiment_enabled();
+    let api_key = match app.state::<SettingsState>().api_key(provider) {
+        Some(k) => k,
+        None if apple_first => String::new(),
+        None => {
+            show(
+                app,
+                GlanceMsg::Error {
+                    message: providers::ProviderError::MissingKey.user_message(provider),
+                },
+            );
+            return;
+        }
     };
 
     // 配對模式下實際目標要等偵測才知道；loading 標籤先用「我的語言」作暫顯（過場用）。
@@ -183,7 +189,7 @@ fn translate_and_show(app: &AppHandle, text: String, truncated: bool) {
             original: text.clone(),
             truncated,
             target_lang: loading_target,
-            provider: provider.display_name().into(),
+            provider: if apple_first { "Apple".into() } else { provider.display_name().into() },
         },
     );
 
@@ -220,7 +226,7 @@ fn translate_and_show(app: &AppHandle, text: String, truncated: bool) {
                         detected_source: routed.detected_source,
                         truncated,
                         target_lang: routed.target_lang,
-                        provider: provider.display_name().into(),
+                        provider: routed.engine.unwrap_or_else(|| provider.display_name().into()),
                     },
                 );
                 glance::touch_idle(&app2);
@@ -308,6 +314,7 @@ mod tests {
             text: marker.into(),
             detected_source: None,
             target_lang: "zh-TW".into(),
+            engine: None,
         }
     }
 

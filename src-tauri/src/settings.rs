@@ -105,6 +105,10 @@ impl SettingsState {
         {
             return Some(cached.clone());
         }
+        // Spike 新使用者模擬：不讀 Keychain（只認這次執行中在設定頁填的 key）。
+        if crate::spike_apple::fresh_user_sim() {
+            return None;
+        }
         let key = read_keychain(provider)?;
         self.key_cache
             .lock()
@@ -132,6 +136,9 @@ impl SettingsState {
         if let Some(cached) = self.llm_key_cache.lock().expect("llm key cache poisoned").as_ref() {
             return Some(cached.clone());
         }
+        if crate::spike_apple::fresh_user_sim() {
+            return None;
+        }
         let key = keyring::Entry::new(KEYCHAIN_SERVICE, LLM_ACCOUNT)
             .ok()?
             .get_password()
@@ -146,6 +153,10 @@ fn config_path(app: &AppHandle) -> Option<PathBuf> {
 }
 
 pub fn load(app: &AppHandle) -> Settings {
+    if crate::spike_apple::fresh_user_sim() {
+        log::info!("spike fresh-user sim: using default settings, not reading settings.json");
+        return Settings::default();
+    }
     let Some(path) = config_path(app) else {
         return Settings::default();
     };
@@ -159,6 +170,9 @@ pub fn load(app: &AppHandle) -> Settings {
 }
 
 pub fn save(app: &AppHandle, settings: &Settings) {
+    if crate::spike_apple::fresh_user_sim() {
+        return; // 模擬模式不寫回真實設定檔
+    }
     let Some(path) = config_path(app) else { return };
     if let Some(dir) = path.parent() {
         let _ = fs::create_dir_all(dir);
@@ -226,9 +240,12 @@ pub fn set_api_key(
     if key.is_empty() {
         return Err("API key 不可為空".into());
     }
-    keychain_entry(provider)?
-        .set_password(&key)
-        .map_err(|e| format!("寫入 Keychain 失敗：{e}"))?;
+    // Spike 新使用者模擬：只放記憶體，不寫 Keychain（不覆蓋真實 key）。
+    if !crate::spike_apple::fresh_user_sim() {
+        keychain_entry(provider)?
+            .set_password(&key)
+            .map_err(|e| format!("寫入 Keychain 失敗：{e}"))?;
+    }
     state.cache_key(provider, key);
     update_key_flag(&app, &state, provider, true);
     Ok(())
@@ -248,6 +265,9 @@ pub fn clear_api_key(
 ) -> Result<(), String> {
     state.evict_key(provider);
     update_key_flag(&app, &state, provider, false);
+    if crate::spike_apple::fresh_user_sim() {
+        return Ok(()); // 模擬模式不動真實 Keychain
+    }
     match keychain_entry(provider)?.delete_credential() {
         Ok(()) => Ok(()),
         Err(keyring::Error::NoEntry) => Ok(()),
@@ -291,10 +311,12 @@ pub fn set_llm_key(
     if key.is_empty() {
         return Err("API key 不可為空".into());
     }
-    keyring::Entry::new(KEYCHAIN_SERVICE, LLM_ACCOUNT)
-        .map_err(|e| e.to_string())?
-        .set_password(&key)
-        .map_err(|e| format!("寫入 Keychain 失敗：{e}"))?;
+    if !crate::spike_apple::fresh_user_sim() {
+        keyring::Entry::new(KEYCHAIN_SERVICE, LLM_ACCOUNT)
+            .map_err(|e| e.to_string())?
+            .set_password(&key)
+            .map_err(|e| format!("寫入 Keychain 失敗：{e}"))?;
+    }
     *state.llm_key_cache.lock().expect("llm key cache poisoned") = Some(key);
     update_gemini_flag(&app, &state, true);
     Ok(())
@@ -312,6 +334,9 @@ pub fn clear_llm_key(
 ) -> Result<(), String> {
     *state.llm_key_cache.lock().expect("llm key cache poisoned") = None;
     update_gemini_flag(&app, &state, false);
+    if crate::spike_apple::fresh_user_sim() {
+        return Ok(()); // 模擬模式不動真實 Keychain
+    }
     match keyring::Entry::new(KEYCHAIN_SERVICE, LLM_ACCOUNT)
         .map_err(|e| e.to_string())?
         .delete_credential()

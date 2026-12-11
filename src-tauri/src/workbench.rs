@@ -191,10 +191,15 @@ async fn run_mt(app: &AppHandle, text: String, truncated: bool) -> WbTranslation
     let settings = app.state::<SettingsState>();
     let snapshot = settings.snapshot();
     let provider = snapshot.provider;
-    let Some(api_key) = settings.api_key(provider) else {
-        return WbTranslation::Error {
-            message: providers::ProviderError::MissingKey.user_message(provider),
-        };
+    // Spike 實驗：Apple 可用時，沒 key 也先試 Apple（同 Glance）。
+    let api_key = match settings.api_key(provider) {
+        Some(k) => k,
+        None if crate::spike_apple::experiment_enabled() => String::new(),
+        None => {
+            return WbTranslation::Error {
+                message: providers::ProviderError::MissingKey.user_message(provider),
+            }
+        }
     };
     let client = app.state::<WorkbenchState>().dict_client.clone();
     // 走路由層：配對模式會自動解析方向（與 Glance 一致）。
@@ -203,7 +208,7 @@ async fn run_mt(app: &AppHandle, text: String, truncated: bool) -> WbTranslation
             log::info!(
                 "workbench re-translated {} chars via {} → {}",
                 text.chars().count(),
-                provider.display_name(),
+                routed.engine.as_deref().unwrap_or(provider.display_name()),
                 routed.target_lang
             );
             WbTranslation::Ok {

@@ -415,6 +415,19 @@ fn base(code: &str) -> String {
     code.split(['-', '_']).next().unwrap_or(code).to_lowercase()
 }
 
+/// 新使用者模擬：啟動時帶 SUMI_EXPERIMENT_FRESH=1（例如 `open --env SUMI_EXPERIMENT_FRESH=1 Sumi.app`）。
+/// 開啟時不讀 Keychain 與 settings.json、也不寫回；設定頁填的 key 只放記憶體。
+pub fn fresh_user_sim() -> bool {
+    static FRESH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FRESH.get_or_init(|| {
+        let on = std::env::var("SUMI_EXPERIMENT_FRESH").map(|v| v == "1").unwrap_or(false);
+        if on {
+            log::info!("spike fresh-user sim: ON (Keychain/settings.json untouched)");
+        }
+        on
+    })
+}
+
 pub fn experiment_enabled() -> bool {
     std::env::var("SUMI_EXPERIMENT_APPLE").map(|v| v != "0").unwrap_or(true) && strategy_supported()
 }
