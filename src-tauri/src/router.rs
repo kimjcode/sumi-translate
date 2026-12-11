@@ -349,8 +349,16 @@ fn apple_chain_blocking(
         }
         return None;
     }
-    let fm_ready = backend.ready(Engine::AppleFm, src, tgt);
     let at_ready = backend.ready(Engine::AppleTranslation, src, tgt);
+    let fm_ready = backend.ready(Engine::AppleFm, src, tgt).and_then(|()| {
+        // 計畫 1.7：長文改走 Apple Translation（模型每字約 6–10 ms，同時跑約 1,000 字就可能逾時，
+        // 逾時的生成還會在背景拖慢下一次）。Apple Translation 不能用時才讓模型照跑（有逾時上限）。
+        if text.chars().count() > FM_MAX_CHARS && at_ready.is_ok() {
+            Err(ProviderError::Unavailable("too_long"))
+        } else {
+            Ok(())
+        }
+    });
     if fm_ready.is_err() {
         attempts.push(skipped(Engine::AppleFm, fm_ready.unwrap_err()));
         return try_engine(Engine::AppleTranslation, at_ready, attempts, || {
@@ -419,6 +427,9 @@ fn timed<T>(f: impl FnOnce() -> T) -> (T, u128) {
     let r = f();
     (r, t.elapsed().as_millis())
 }
+
+/// 超過這個字數不送裝置端模型（計畫 1.7）。
+pub const FM_MAX_CHARS: usize = 800;
 
 /// 一層：可用才跑；沒成功就記一筆 Attempt。log 只記引擎、狀態代號、毫秒。
 fn try_engine(
@@ -750,6 +761,30 @@ mod tests {
     fn fm_without_reference_is_kept_when_basic_checks_pass() {
         let f = fake((Ok(()), Ok("下午3點見。")), (Err(ProviderError::NotInstalled), Ok("x")));
         assert_eq!(chain_text(&f, "Meet at 3pm.").0, Some(Engine::AppleFm));
+    }
+
+    #[test]
+    fn long_text_goes_to_apple_translation_only() {
+        let long = "word ".repeat(FM_MAX_CHARS / 5 + 1);
+        let f = fake(OK, OK);
+        let (hit, attempts) = chain_text(&f, &long);
+        assert_eq!(hit, Some(Engine::AppleTranslation));
+        assert_eq!(*f.ran.lock().unwrap(), vec![Engine::AppleTranslation]);
+        assert!(matches!(attempts[0].error, ProviderError::Unavailable("too_long")));
+    }
+
+    #[test]
+    fn long_text_still_uses_model_when_apple_translation_unavailable() {
+        let long = "word ".repeat(FM_MAX_CHARS / 5 + 1);
+        let f = fake(OK, (Err(ProviderError::NotInstalled), Ok("x")));
+        assert_eq!(chain_text(&f, &long).0, Some(Engine::AppleFm));
+    }
+
+    #[test]
+    fn text_at_limit_still_uses_model() {
+        let at_limit = "a".repeat(FM_MAX_CHARS);
+        let f = fake(OK, OK);
+        assert_eq!(chain_text(&f, &at_limit).0, Some(Engine::AppleFm));
     }
 
     #[test]
