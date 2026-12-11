@@ -580,6 +580,23 @@ cd src-tauri && cargo run --release --example apple_translate_bench -- latency .
 
 ---
 
+## 體感實驗：新使用者、沒有 key、Apple highFidelity 當預設（2026-12-11）
+
+**做法：** 在 spike 分支的 App 裡，配對模式先走 Apple highFidelity，失敗才退回 MT（commit `08223aa`、`7914fa7`、`63090ea`）。
+- 用 `SUMI_EXPERIMENT_FRESH=1` 模擬新使用者：不讀、也不寫 Keychain 和 settings.json。
+- 來源語言的判斷順序：有假名是日文、有韓文字母是韓文、有漢字用語法骨架規則；拉丁字母交給 NaturalLanguage。只要不是我的語言，都翻成繁中。
+
+**Kim 試用後的感受（原話）：**「除了翻譯慢一點，我覺得感受還行，因為速查都是看個大概」。
+
+**試用期間的 log（只記長度和耗時）：**
+- 14 次翻譯都是 Apple，**沒有一次退回 MT**。
+- 日文 158 字元 2.6 秒；英文 312–1032 字元 1.25–3.65 秒（中位數約 1.8 秒）。
+
+**意涵：**
+- 速查只要看懂大概，這個用途和盲評的「可接受」標準不同。盲評扣分的多半是專業術語和慣用語，對看大概的影響較小。
+- 主要的不滿是速度。依 Q3 的長文量測，lowLatency 大約快 10 倍：英文每字元約 0.3 ms，400 字元約 0.15 秒，這點是推估。四輪盲評中 lowLatency 比 highFidelity 少 4 段（54 對 58，滿分 80），落在單輪 ±3 段的雜訊範圍內。
+- **第 1 條通過標準的判定不變**（照看數據前定的標準，仍然不通過）。要不要依體感改變產品方向，是 Kim 的決定。
+
 ## Q5：GitHub Actions 能不能照常產出 DMG 並通過 codesign
 
 ### 結論：可行（已實測）
