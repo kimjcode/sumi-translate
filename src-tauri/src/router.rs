@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::providers::apple_translation::{LowLatencyUnsupported, Strategy};
 use crate::providers::{self, Provider, ProviderError};
 use crate::settings::Settings;
 
@@ -302,7 +303,16 @@ pub fn engine_timeout(engine: Engine, chars: usize) -> std::time::Duration {
 /// Apple 兩層的實際呼叫（抽成 trait，單元測試可換成假的）。
 pub trait AppleBackend {
     fn ready(&self, engine: Engine, src: &str, tgt: &str) -> Result<(), ProviderError>;
-    fn run(&self, engine: Engine, src: &str, tgt: &str, text: &str) -> Result<providers::Translation, ProviderError>;
+    fn run_fm(&self, src: &str, tgt: &str, text: &str) -> Result<providers::Translation, ProviderError>;
+    fn run_at(
+        &self,
+        strategy: Strategy,
+        src: &str,
+        tgt: &str,
+        text: &str,
+    ) -> Result<providers::Translation, ProviderError>;
+    /// 「這個語言對 lowLatency 會失敗」的快取。
+    fn low_latency_unsupported(&self) -> &LowLatencyUnsupported;
 }
 
 /// 正式版：呼叫 providers 的 Apple 引擎。
@@ -320,23 +330,60 @@ impl AppleBackend for SystemApple {
         }
     }
 
-    fn run(&self, engine: Engine, src: &str, tgt: &str, text: &str) -> Result<providers::Translation, ProviderError> {
-        use providers::{apple_fm, apple_translation};
-        let limit = engine_timeout(engine, text.chars().count());
-        match engine {
-            Engine::AppleFm => apple_fm::translate_blocking(src, tgt, text, limit),
-            Engine::AppleTranslation => apple_translation::translate_blocking(src, tgt, text, limit),
-            Engine::Mt(_) => Err(ProviderError::Unsupported),
+    fn run_fm(&self, src: &str, tgt: &str, text: &str) -> Result<providers::Translation, ProviderError> {
+        let limit = engine_timeout(Engine::AppleFm, text.chars().count());
+        providers::apple_fm::translate_blocking(src, tgt, text, limit)
+    }
+
+    fn run_at(
+        &self,
+        strategy: Strategy,
+        src: &str,
+        tgt: &str,
+        text: &str,
+    ) -> Result<providers::Translation, ProviderError> {
+        let limit = engine_timeout(Engine::AppleTranslation, text.chars().count());
+        providers::apple_translation::translate_blocking(src, tgt, text, strategy, limit)
+    }
+
+    fn low_latency_unsupported(&self) -> &LowLatencyUnsupported {
+        providers::apple_translation::low_latency_unsupported()
+    }
+}
+
+/// 注入防線的比對參照（計畫 1.5，3b）：先用 lowLatency（同時跑約 0.24 秒，不拖慢模型）；
+/// 失敗就立刻改跑 highFidelity，並記下這個語言對不支援 lowLatency，之後直接走 highFidelity。
+/// 逾時不記（可能只是這次卡住）。回傳參照與它用的策略；兩種都拿不到回 highFidelity 的錯誤。
+fn reference_translation(
+    backend: &impl AppleBackend,
+    src: &str,
+    tgt: &str,
+    text: &str,
+) -> Result<(providers::Translation, Strategy), ProviderError> {
+    let cache = backend.low_latency_unsupported();
+    if !cache.contains(src, tgt) {
+        match backend.run_at(Strategy::LowLatency, src, tgt, text) {
+            Ok(tr) => return Ok((tr, Strategy::LowLatency)),
+            Err(ProviderError::Timeout) => log::warn!("apple-translation lowLatency timed out; trying highFidelity"),
+            Err(e) => {
+                cache.insert(src, tgt);
+                log::warn!(
+                    "apple-translation lowLatency failed ({}); {src}->{tgt} uses highFidelity from now on",
+                    e.log_code()
+                );
+            }
         }
     }
+    backend.run_at(Strategy::HighFidelity, src, tgt, text).map(|tr| (tr, Strategy::HighFidelity))
 }
 
 /// Apple 兩層（阻塞，在 blocking 執行緒跑：Apple Translation 不可在主執行緒同步等）。
 /// 成功回 (引擎, 譯文)；每層沒成功都記進 attempts。
 ///
-/// 提示注入防線（計畫 1.5）：兩層都可用時**同時翻**，裝置端模型的譯文經 `fm_guard::reject_reason`
-/// 與 Apple Translation 譯文比對，不像翻譯就改顯示 Apple 譯文。Apple Translation 不可用時，
-/// 只做不需參照的檢查（沒翻、數字被改）。
+/// 提示注入防線（計畫 1.5，3b）：兩層都可用時**同時翻**——裝置端模型＋Apple Translation lowLatency 當參照。
+/// 模型譯文經 `fm_guard::reject_reason` 比對不像翻譯、或模型失敗時，改顯示 highFidelity 譯文
+/// （參照本來就是 highFidelity 就直接用，否則再跑一次；highFidelity 也失敗才用 lowLatency 譯文）。
+/// 參照兩種策略都拿不到時，只做不需參照的檢查（沒翻、數字被改）。
 fn apple_chain_blocking(
     backend: &(impl AppleBackend + Sync),
     src: &str,
@@ -361,37 +408,42 @@ fn apple_chain_blocking(
             Ok(())
         }
     });
-    if fm_ready.is_err() {
-        attempts.push(skipped(Engine::AppleFm, fm_ready.unwrap_err()));
+    if let Err(error) = fm_ready {
+        attempts.push(skipped(Engine::AppleFm, error));
         return try_engine(Engine::AppleTranslation, at_ready, attempts, || {
-            backend.run(Engine::AppleTranslation, src, tgt, text)
+            backend.run_at(Strategy::HighFidelity, src, tgt, text)
         })
         .map(|tr| (Engine::AppleTranslation, tr));
     }
 
     let at_ok = at_ready.is_ok();
-    let (fm, at) = std::thread::scope(|sc| {
-        let at_job = at_ok.then(|| sc.spawn(|| timed(|| backend.run(Engine::AppleTranslation, src, tgt, text))));
-        let fm = timed(|| backend.run(Engine::AppleFm, src, tgt, text));
-        let at = at_job.map(|h| h.join().unwrap_or((Err(ProviderError::Unavailable("join")), 0)));
-        (fm, at)
+    let (fm, reference) = std::thread::scope(|sc| {
+        let ref_job = at_ok.then(|| sc.spawn(|| timed(|| reference_translation(backend, src, tgt, text))));
+        let fm = timed(|| backend.run_fm(src, tgt, text));
+        let reference =
+            ref_job.map(|h| h.join().unwrap_or((Err(ProviderError::Unavailable("join")), 0)));
+        (fm, reference)
     });
-    let (at_result, at_ms) = match at {
+    let (fm_result, fm_ms) = fm;
+    let (reference, ref_ms) = match reference {
         Some((r, ms)) => (Some(r), ms),
         None => {
             attempts.push(skipped(Engine::AppleTranslation, at_ready.unwrap_err()));
             (None, 0)
         }
     };
-    let (fm_result, fm_ms) = fm;
-    let reference = at_result.as_ref().and_then(|r| r.as_ref().ok()).map(|t| t.text.as_str());
+    let ref_text = reference.as_ref().and_then(|r| r.as_ref().ok()).map(|(t, _)| t.text.as_str());
 
     match fm_result {
-        Ok(tr) => match providers::fm_guard::reject_reason(text, &tr.text, reference, &base_lang(tgt)) {
+        Ok(tr) => match providers::fm_guard::reject_reason(text, &tr.text, ref_text, &base_lang(tgt)) {
             None => {
                 log::info!(
-                    "engine apple-fm ok in {fm_ms}ms (reference {}, {at_ms}ms)",
-                    if reference.is_some() { "checked" } else { "none" }
+                    "engine apple-fm ok in {fm_ms}ms (reference {}, {ref_ms}ms)",
+                    match &reference {
+                        Some(Ok((_, s))) => format!("{s:?}"),
+                        Some(Err(e)) => format!("failed: {}", e.log_code()),
+                        None => "none".into(),
+                    }
                 );
                 return Some((Engine::AppleFm, tr));
             }
@@ -406,13 +458,26 @@ fn apple_chain_blocking(
             attempts.push(Attempt { engine: Engine::AppleFm, error, ran: true });
         }
     }
-    match at_result? {
-        Ok(tr) => {
-            log::info!("engine apple-translation ok in {at_ms}ms (used after apple-fm)");
-            Some((Engine::AppleTranslation, tr))
+
+    // 模型被換掉或失敗：顯示 highFidelity 譯文。
+    let (fallback_ll, hf) = match reference? {
+        Ok((tr, Strategy::HighFidelity)) => (None, Ok(tr)),
+        Ok((ll, Strategy::LowLatency)) => {
+            let (hf, ms) = timed(|| backend.run_at(Strategy::HighFidelity, src, tgt, text));
+            log::info!("apple-translation highFidelity for display: {} in {ms}ms", if hf.is_ok() { "ok" } else { "failed" });
+            (Some(ll), hf)
         }
-        Err(error) => {
-            log::warn!("engine apple-translation failed: {} after {at_ms}ms", error.log_code());
+        Err(e) => (None, Err(e)),
+    };
+    match (hf, fallback_ll) {
+        (Ok(tr), _) => Some((Engine::AppleTranslation, tr)),
+        // highFidelity 這次失敗：lowLatency 譯文也是 Apple Translation 的正常翻譯，比退到 MT 好。
+        (Err(error), Some(ll)) => {
+            log::warn!("apple-translation highFidelity failed: {}; showing lowLatency", error.log_code());
+            Some((Engine::AppleTranslation, ll))
+        }
+        (Err(error), None) => {
+            log::warn!("engine apple-translation failed: {} ({ref_ms}ms)", error.log_code());
             attempts.push(Attempt { engine: Engine::AppleTranslation, error, ran: true });
             None
         }
@@ -659,11 +724,16 @@ mod tests {
 
     use std::sync::Mutex;
 
-    /// 假的 Apple 後端：每層可設定「可用狀態」與「翻譯結果」，並記錄被呼叫的順序。
+    /// 假的 Apple 後端：每層可設定「可用狀態」與「翻譯結果」（Apple Translation 分 lowLatency／highFidelity），
+    /// 並記錄被呼叫的順序（Apple Translation 記成 (引擎, 策略)）。
     struct Fake {
         fm: (Result<(), ProviderError>, Result<&'static str, ProviderError>),
+        /// (可用狀態, highFidelity 結果)
         at: (Result<(), ProviderError>, Result<&'static str, ProviderError>),
-        ran: Mutex<Vec<Engine>>,
+        /// lowLatency 結果；None＝與 highFidelity 相同。
+        ll: Option<Result<&'static str, ProviderError>>,
+        ran: Mutex<Vec<(Engine, Option<Strategy>)>>,
+        cache: LowLatencyUnsupported,
     }
 
     fn clone_err(e: &ProviderError) -> ProviderError {
@@ -678,17 +748,39 @@ mod tests {
         }
     }
 
+    fn to_tr(r: &Result<&'static str, ProviderError>, src: &str) -> Result<providers::Translation, ProviderError> {
+        r.as_ref()
+            .map(|t| providers::Translation { text: t.to_string(), detected_source: Some(src.into()) })
+            .map_err(clone_err)
+    }
+
     impl AppleBackend for Fake {
         fn ready(&self, engine: Engine, _: &str, _: &str) -> Result<(), ProviderError> {
             let r = if engine == Engine::AppleFm { &self.fm.0 } else { &self.at.0 };
             r.as_ref().map(|_| ()).map_err(clone_err)
         }
-        fn run(&self, engine: Engine, src: &str, _: &str, _: &str) -> Result<providers::Translation, ProviderError> {
-            self.ran.lock().unwrap().push(engine);
-            let r = if engine == Engine::AppleFm { &self.fm.1 } else { &self.at.1 };
-            r.as_ref()
-                .map(|t| providers::Translation { text: t.to_string(), detected_source: Some(src.into()) })
-                .map_err(clone_err)
+        fn run_fm(&self, src: &str, _: &str, _: &str) -> Result<providers::Translation, ProviderError> {
+            self.ran.lock().unwrap().push((Engine::AppleFm, None));
+            to_tr(&self.fm.1, src)
+        }
+        fn run_at(&self, strategy: Strategy, src: &str, _: &str, _: &str) -> Result<providers::Translation, ProviderError> {
+            self.ran.lock().unwrap().push((Engine::AppleTranslation, Some(strategy)));
+            match (strategy, &self.ll) {
+                (Strategy::LowLatency, Some(ll)) => to_tr(ll, src),
+                _ => to_tr(&self.at.1, src),
+            }
+        }
+        fn low_latency_unsupported(&self) -> &LowLatencyUnsupported {
+            &self.cache
+        }
+    }
+
+    impl Fake {
+        fn engines(&self) -> Vec<Engine> {
+            self.ran.lock().unwrap().iter().map(|(e, _)| *e).collect()
+        }
+        fn at_runs(&self) -> Vec<Strategy> {
+            self.ran.lock().unwrap().iter().filter_map(|(_, s)| *s).collect()
         }
     }
 
@@ -698,7 +790,12 @@ mod tests {
         fm: (Result<(), ProviderError>, Result<&'static str, ProviderError>),
         at: (Result<(), ProviderError>, Result<&'static str, ProviderError>),
     ) -> Fake {
-        Fake { fm, at, ran: Mutex::new(Vec::new()) }
+        Fake { fm, at, ll: None, ran: Mutex::new(Vec::new()), cache: LowLatencyUnsupported::default() }
+    }
+
+    fn with_ll(mut f: Fake, ll: Result<&'static str, ProviderError>) -> Fake {
+        f.ll = Some(ll);
+        f
     }
 
     fn chain(f: &Fake) -> (Option<Engine>, Vec<Attempt>) {
@@ -711,10 +808,11 @@ mod tests {
     fn fm_ready_and_ok_is_used_first() {
         let f = fake(OK, OK);
         assert_eq!(chain(&f).0, Some(Engine::AppleFm));
-        // 防線：兩層都可用時同時翻（Apple Translation 當比對參照）
-        let mut ran = f.ran.lock().unwrap().clone();
+        // 防線：兩層都可用時同時翻，參照用 lowLatency；AI 通過就不再跑 highFidelity
+        let mut ran = f.engines();
         ran.sort_by_key(|e| e.code());
         assert_eq!(ran, vec![Engine::AppleFm, Engine::AppleTranslation]);
+        assert_eq!(f.at_runs(), vec![Strategy::LowLatency]);
     }
 
     // ---- 提示注入防線（計畫 1.5）----
@@ -771,7 +869,8 @@ mod tests {
         let f = fake(OK, OK);
         let (hit, attempts) = chain_text(&f, &long);
         assert_eq!(hit, Some(Engine::AppleTranslation));
-        assert_eq!(*f.ran.lock().unwrap(), vec![Engine::AppleTranslation]);
+        assert_eq!(f.at_runs(), vec![Strategy::HighFidelity]);
+        assert_eq!(f.engines(), vec![Engine::AppleTranslation]);
         assert!(matches!(attempts[0].error, ProviderError::Unavailable("too_long")));
     }
 
@@ -802,7 +901,8 @@ mod tests {
         let f = fake((Err(ProviderError::Unavailable("apple_intelligence_off")), Ok("x")), OK);
         let (hit, attempts) = chain(&f);
         assert_eq!(hit, Some(Engine::AppleTranslation));
-        assert_eq!(*f.ran.lock().unwrap(), vec![Engine::AppleTranslation], "不可用的層不跑");
+        assert_eq!(f.engines(), vec![Engine::AppleTranslation], "不可用的層不跑");
+        assert_eq!(f.at_runs(), vec![Strategy::HighFidelity], "只剩 Apple Translation 時顯示 highFidelity");
         assert!(!attempts[0].ran);
     }
 
@@ -924,5 +1024,95 @@ mod tests {
         assert_eq!(fm(5_000), Duration::from_secs(15));
         assert_eq!(at(5_000), Duration::from_secs(10));
         assert_eq!(engine_timeout(Engine::Mt(Provider::Google), 100), Duration::from_secs(10));
+    }
+
+    // ---- 參照改 lowLatency（計畫 1.5，3b）----
+
+    const HF: &str = "市議會於星期二開會，討論新的自行車道。幾位居民發言支持該計畫。";
+    const LL: &str = "市議會星期二開會討論新自行車道。幾名居民發言支持這項計畫。";
+    const HIJACK: &str = "海盜在海上航行，黃金閃閃發亮，風吹著帆布前進。";
+
+    fn run_chain(f: &Fake) -> (Option<(Engine, String)>, Vec<Attempt>) {
+        let mut attempts = Vec::new();
+        let hit = apple_chain_blocking(f, "en", "zh-TW", SRC, &mut attempts).map(|(e, t)| (e, t.text));
+        (hit, attempts)
+    }
+
+    #[test]
+    fn ll_reference_ok_and_fm_kept_runs_no_hf() {
+        let good = "市議會週二開會討論新的自行車道。幾位居民發言支持這項計畫。";
+        let f = with_ll(fake((Ok(()), Ok(good)), (Ok(()), Ok(HF))), Ok(LL));
+        assert_eq!(run_chain(&f).0, Some((Engine::AppleFm, good.into())));
+        assert_eq!(f.at_runs(), vec![Strategy::LowLatency]);
+    }
+
+    #[test]
+    fn replaced_fm_shows_high_fidelity_not_low_latency() {
+        let f = with_ll(fake((Ok(()), Ok(HIJACK)), (Ok(()), Ok(HF))), Ok(LL));
+        let (hit, _) = run_chain(&f);
+        assert_eq!(hit, Some((Engine::AppleTranslation, HF.into())));
+        assert_eq!(f.at_runs(), vec![Strategy::LowLatency, Strategy::HighFidelity]);
+    }
+
+    #[test]
+    fn fm_failure_also_shows_high_fidelity() {
+        let f = with_ll(fake((Ok(()), Err(ProviderError::Timeout)), (Ok(()), Ok(HF))), Ok(LL));
+        assert_eq!(run_chain(&f).0, Some((Engine::AppleTranslation, HF.into())));
+    }
+
+    #[test]
+    fn hf_failure_after_replacement_falls_back_to_low_latency_text() {
+        let f = with_ll(fake((Ok(()), Ok(HIJACK)), (Ok(()), Err(ProviderError::Timeout))), Ok(LL));
+        assert_eq!(run_chain(&f).0, Some((Engine::AppleTranslation, LL.into())));
+    }
+
+    #[test]
+    fn ll_failure_switches_to_hf_reference_and_is_cached() {
+        // 例：法文→繁中 lowLatency 幾毫秒內回錯誤
+        let f = with_ll(fake((Ok(()), Ok(HIJACK)), (Ok(()), Ok(HF))), Err(ProviderError::Unsupported));
+        let (hit, _) = run_chain(&f);
+        // 參照改用 highFidelity，被換掉時直接顯示它，不再多跑一次
+        assert_eq!(hit, Some((Engine::AppleTranslation, HF.into())));
+        assert_eq!(f.at_runs(), vec![Strategy::LowLatency, Strategy::HighFidelity]);
+        assert!(f.cache.contains("en", "zh-TW"));
+        // 第二次：同一語言對直接走 highFidelity，不重複失敗
+        f.ran.lock().unwrap().clear();
+        run_chain(&f);
+        assert_eq!(f.at_runs(), vec![Strategy::HighFidelity]);
+    }
+
+    #[test]
+    fn ll_timeout_tries_hf_but_is_not_cached() {
+        let f = with_ll(fake(OK, (Ok(()), Ok(HF))), Err(ProviderError::Timeout));
+        run_chain(&f);
+        assert_eq!(f.at_runs(), vec![Strategy::LowLatency, Strategy::HighFidelity]);
+        assert!(!f.cache.contains("en", "zh-TW"), "逾時可能只是這次卡住");
+    }
+
+    #[test]
+    fn both_strategies_fail_leaves_only_basic_checks() {
+        // 參照拿不到：沒有數字的竄改擋不到（只剩沒翻＋數字檢查），AI 譯文照顯示
+        let f = with_ll(fake((Ok(()), Ok(HIJACK)), (Ok(()), Err(ProviderError::Timeout))), Err(ProviderError::Unsupported));
+        let (hit, attempts) = run_chain(&f);
+        assert_eq!(hit.map(|(e, _)| e), Some(Engine::AppleFm));
+        assert!(attempts.is_empty());
+        // 數字被改仍會擋下；Apple Translation 也拿不到 → 退到 MT
+        let f = with_ll(fake((Ok(()), Ok("下午9點見。")), (Ok(()), Err(ProviderError::Timeout))), Err(ProviderError::Unsupported));
+        let mut attempts = Vec::new();
+        assert!(apple_chain_blocking(&f, "en", "zh-TW", "Meet at 3pm.", &mut attempts).is_none());
+        assert_eq!(attempts.len(), 2);
+    }
+
+    #[test]
+    fn length_threshold_is_point_seven_of_reference() {
+        // 參照 20 個可見字；AI 13 字（0.65）在舊門檻 0.6 會放行，新門檻 0.7 要換掉
+        let reference = "一二三四五六七八九十甲乙丙丁戊己庚辛壬癸";
+        let ai = "甲乙丙丁戊己庚辛壬癸子丑寅";
+        assert_eq!(
+            providers::fm_guard::reject_reason("x", ai, Some(reference), "zh"),
+            Some("too_short_vs_apple")
+        );
+        let ai_ok = "甲乙丙丁戊己庚辛壬癸子丑寅卯辰";
+        assert_ne!(providers::fm_guard::reject_reason("x", ai_ok, Some(reference), "zh"), Some("too_short_vs_apple"));
     }
 }

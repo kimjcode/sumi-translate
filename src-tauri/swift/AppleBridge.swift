@@ -44,26 +44,29 @@ private func reply(_ cb: SumiTranslateCallback, _ ctx: UnsafeMutableRawPointer?,
 // MARK: - Apple Translation
 
 #if SUMI_SDK_INSTALLED_SOURCE
-/// 依語言對快取 session（第二次起是熱路徑）。
+/// 依（策略, 來源, 目標）快取 session（第二次起是熱路徑）。策略由每次呼叫自己帶，
+/// 沒有全域策略設定：注入防線的參照（lowLatency）與顯示用（highFidelity）可同時跑、互不干擾。
 @available(macOS 26.0, *)
 private actor SessionCache {
     static let shared = SessionCache()
     private var sessions: [String: TranslationSession] = [:]
 
-    func session(_ src: String, _ tgt: String) -> TranslationSession {
-        let key = "\(src)>\(tgt)"
+    func session(_ strategy: Int32, _ src: String, _ tgt: String) -> TranslationSession {
+        let key = "\(strategy)|\(src)>\(tgt)"
         if let s = sessions[key] { return s }
-        let s = makeSession(Locale.Language(identifier: src), Locale.Language(identifier: tgt))
+        let s = makeSession(Locale.Language(identifier: src), Locale.Language(identifier: tgt), strategy)
         sessions[key] = s
         return s
     }
 }
 
+/// strategy：1 lowLatency · 2 highFidelity（其他值＝系統預設）。
 @available(macOS 26.0, *)
-private func makeSession(_ sl: Locale.Language, _ tl: Locale.Language) -> TranslationSession {
+private func makeSession(_ sl: Locale.Language, _ tl: Locale.Language, _ strategy: Int32) -> TranslationSession {
     #if SUMI_SDK_STRATEGY
-    if #available(macOS 26.4, *) {
-        return TranslationSession(installedSource: sl, target: tl, preferredStrategy: .highFidelity)
+    if #available(macOS 26.4, *), strategy == 1 || strategy == 2 {
+        return TranslationSession(installedSource: sl, target: tl,
+                                  preferredStrategy: strategy == 1 ? .lowLatency : .highFidelity)
     }
     #endif
     return TranslationSession(installedSource: sl, target: tl)
@@ -102,11 +105,11 @@ public func sumi_apple_status(_ src: UnsafePointer<CChar>, _ tgt: UnsafePointer<
 }
 
 /// 非同步翻譯；完成時以 (ctx, code, utf8) 呼叫 cb 一次（可能在任意執行緒）。
-/// code==0 時字串為譯文，否則為錯誤代號（不含原文）。
+/// strategy：1 lowLatency · 2 highFidelity。code==0 時字串為譯文，否則為錯誤代號（不含原文）。
 @_cdecl("sumi_apple_translate")
 public func sumi_apple_translate(
     _ src: UnsafePointer<CChar>, _ tgt: UnsafePointer<CChar>, _ text: UnsafePointer<CChar>,
-    _ ctx: UnsafeMutableRawPointer?, _ cb: SumiTranslateCallback
+    _ strategy: Int32, _ ctx: UnsafeMutableRawPointer?, _ cb: SumiTranslateCallback
 ) {
     let s = String(cString: src), t = String(cString: tgt), x = String(cString: text)
     #if SUMI_SDK_INSTALLED_SOURCE
@@ -115,7 +118,7 @@ public func sumi_apple_translate(
         return
     }
     Task.detached {
-        let session = await SessionCache.shared.session(s, t)
+        let session = await SessionCache.shared.session(strategy, s, t)
         do {
             let r = try await session.translate(x)
             reply(cb, ctx, kOK, r.targetText)

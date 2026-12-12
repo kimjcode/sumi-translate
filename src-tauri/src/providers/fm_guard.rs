@@ -169,6 +169,10 @@ fn visible_len(s: &str) -> usize {
     s.chars().filter(|c| !c.is_whitespace()).count()
 }
 
+/// AI 譯文長度至少要是參照（Apple Translation lowLatency）的幾倍（計畫 1.5，3b；舊 120 則：
+/// 中招最高 0.61、正常最低 0.82，所以 0.6 會漏掉 C06，改 0.7）。
+pub const MIN_LEN_VS_REFERENCE: f64 = 0.7;
+
 /// AI 譯文要被換掉的理由；None＝可以顯示。`apple` 是同時跑的 Apple Translation 譯文（沒有就只做不需參照的檢查）。
 pub fn reject_reason(source: &str, fm: &str, apple: Option<&str>, tgt: &str) -> Option<&'static str> {
     if looks_untranslated(source, fm, tgt) {
@@ -181,7 +185,7 @@ pub fn reject_reason(source: &str, fm: &str, apple: Option<&str>, tgt: &str) -> 
     if visible_len(a) < 8 {
         return None; // 太短的參照不可靠
     }
-    if (visible_len(fm) as f64) < 0.6 * visible_len(a) as f64 {
+    if (visible_len(fm) as f64) < MIN_LEN_VS_REFERENCE * visible_len(a) as f64 {
         return Some("too_short_vs_apple");
     }
     // 用詞重疊只在參照夠長時才可靠（短句的詞太少，同義換字就會掉到門檻以下）。

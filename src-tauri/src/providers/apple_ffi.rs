@@ -18,6 +18,7 @@ extern "C" {
         src: *const c_char,
         tgt: *const c_char,
         text: *const c_char,
+        strategy: i32,
         ctx: *mut c_void,
         cb: Callback,
     );
@@ -149,11 +150,35 @@ pub fn fm_availability() -> FmAvailability {
     FmAvailability::from_code(unsafe { sumi_fm_availability() })
 }
 
+/// Apple Translation 的翻譯策略（macOS 26.4+）。每次呼叫自己帶，沒有全域設定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Strategy {
+    /// 快（同時跑約 0.24 秒），當注入防線的比對參照。
+    LowLatency,
+    /// 品質較好，給使用者看的譯文。
+    HighFidelity,
+}
+
+impl Strategy {
+    fn code(self) -> i32 {
+        match self {
+            Strategy::LowLatency => 1,
+            Strategy::HighFidelity => 2,
+        }
+    }
+}
+
 /// Apple Translation 翻譯，最多等 `limit`。
-pub fn translate(src: &str, tgt: &str, text: &str, limit: Duration) -> Result<String, BridgeError> {
+pub fn translate(
+    src: &str,
+    tgt: &str,
+    text: &str,
+    strategy: Strategy,
+    limit: Duration,
+) -> Result<String, BridgeError> {
     let (s, t, x) = (cstr(src), cstr(tgt), cstr(text));
     wait_reply(limit, |ctx| unsafe {
-        sumi_apple_translate(s.as_ptr(), t.as_ptr(), x.as_ptr(), ctx, on_done)
+        sumi_apple_translate(s.as_ptr(), t.as_ptr(), x.as_ptr(), strategy.code(), ctx, on_done)
     })
 }
 

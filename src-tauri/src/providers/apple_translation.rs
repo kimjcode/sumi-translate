@@ -2,8 +2,11 @@
 //! 本機翻譯，文字不離開 Mac。session 依語言對快取在 Swift 端。
 //! 紅線：不 log 原文或譯文。
 
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
+pub use super::apple_ffi::Strategy;
 use super::apple_ffi::{self, BridgeError, PackStatus};
 use super::{ProviderError, Translation};
 
@@ -33,23 +36,49 @@ pub fn ready(src: &str, tgt: &str) -> Result<(), ProviderError> {
 }
 
 /// 翻譯（阻塞，最多等 `limit`）。`src` 必須是本機判斷出的來源語言（Apple Translation 不自動偵測）。
+/// 給使用者看的用 `HighFidelity`；注入防線的比對參照用 `LowLatency`（計畫 1.5，3b）。
 pub fn translate_blocking(
     src: &str,
     tgt: &str,
     text: &str,
+    strategy: Strategy,
     limit: Duration,
 ) -> Result<Translation, ProviderError> {
     if !apple_ffi::translation_supported() {
         return Err(ProviderError::Unsupported);
     }
     let target = apple_code(tgt);
-    let out = apple_ffi::translate(&apple_code(src), &target, text, limit).map_err(from_bridge)?;
+    let out = apple_ffi::translate(&apple_code(src), &target, text, strategy, limit)
+        .map_err(from_bridge)?;
     // 決策 F：繁中後處理（Big5 閘門＋台灣詞彙表）。
     let out = if target == "zh-Hant" { super::zh_tw::to_taiwan(&out) } else { out };
     Ok(Translation {
         text: out,
         detected_source: Some(src.to_string()),
     })
+}
+
+/// 「這個語言對的 lowLatency 會失敗」的記憶體快取（例如這台 Mac 的法文→繁中幾毫秒內就回錯誤）。
+/// 記下後同一語言對直接用 highFidelity 當參照，不重複失敗。App 重開就清掉。
+#[derive(Default)]
+pub struct LowLatencyUnsupported(Mutex<HashSet<String>>);
+
+impl LowLatencyUnsupported {
+    fn key(src: &str, tgt: &str) -> String {
+        format!("{}>{}", apple_code(src), apple_code(tgt))
+    }
+    pub fn contains(&self, src: &str, tgt: &str) -> bool {
+        self.0.lock().expect("ll cache poisoned").contains(&Self::key(src, tgt))
+    }
+    pub fn insert(&self, src: &str, tgt: &str) {
+        self.0.lock().expect("ll cache poisoned").insert(Self::key(src, tgt));
+    }
+}
+
+/// 全 App 共用的那一份。
+pub fn low_latency_unsupported() -> &'static LowLatencyUnsupported {
+    static C: OnceLock<LowLatencyUnsupported> = OnceLock::new();
+    C.get_or_init(LowLatencyUnsupported::default)
 }
 
 /// 橋接錯誤 → provider 錯誤（兩個 Apple provider 共用）。
@@ -84,6 +113,17 @@ mod tests {
         assert_eq!(apple_code("en"), "en");
         assert_eq!(apple_code("EN-US"), "en");
         assert_eq!(apple_code("ja"), "ja");
+    }
+
+    #[test]
+    fn low_latency_cache_is_per_language_pair() {
+        let c = LowLatencyUnsupported::default();
+        assert!(!c.contains("fr", "zh-TW"));
+        c.insert("fr", "zh-TW");
+        assert!(c.contains("fr", "zh-TW"));
+        assert!(c.contains("fr", "zh"), "同一個 Apple 語言碼（zh-Hant）視為同一語言對");
+        assert!(!c.contains("ja", "zh-TW"));
+        assert!(!c.contains("zh", "fr"), "方向不同是不同語言對");
     }
 
     #[test]
