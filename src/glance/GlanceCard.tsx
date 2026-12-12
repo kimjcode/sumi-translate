@@ -23,6 +23,7 @@ export default function GlanceCard() {
   const seqRef = useRef(0);
   const [switching, setSwitching] = useState(false);
   const [switchError, setSwitchError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
 
   // 展開到 Workbench：把當下原文 + 譯文帶過去（後端會關掉浮窗、開 Workbench）。
   const handleExpand = () => {
@@ -48,6 +49,18 @@ export default function GlanceCard() {
     }
   };
 
+  // 複製譯文（計畫 2.7）：成功後圖示短暫變成勾勾。
+  const handleCopy = async () => {
+    if (!state || state.kind !== "result") return;
+    try {
+      await api.glanceCopy(state.translated);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch (e) {
+      setSwitchError(String(e));
+    }
+  };
+
   useEffect(() => {
     const unlistenState = listen<GlanceState>(GLANCE_STATE_EVENT, (event) => {
       seqRef.current += 1;
@@ -55,6 +68,7 @@ export default function GlanceCard() {
       setHiding(false);
       setSwitching(false);
       setSwitchError(null);
+      setCopied(false);
       setStateSeq((n) => n + 1);
     });
     const unlistenHide = listen(GLANCE_WILL_HIDE_EVENT, () => setHiding(true));
@@ -94,6 +108,8 @@ export default function GlanceCard() {
             state={state}
             onExpand={handleExpand}
             onUseApple={handleUseApple}
+            onCopy={handleCopy}
+            copied={copied}
             switching={switching}
             switchError={switchError}
           />
@@ -107,12 +123,16 @@ function GlanceContent({
   state,
   onExpand,
   onUseApple,
+  onCopy,
+  copied,
   switching,
   switchError,
 }: {
   state: GlanceState;
   onExpand: () => void;
   onUseApple: () => void;
+  onCopy: () => void;
+  copied: boolean;
   switching: boolean;
   switchError: string | null;
 }) {
@@ -169,15 +189,25 @@ function GlanceContent({
           {state.translated}
         </p>
       )}
-      {state.kind === "result" && canUseApple(state.origin) && (
+      {state.kind === "result" && (
         <div className="glance-actions">
+          {canUseApple(state.origin) && (
+            <button
+              className="text-button"
+              onClick={onUseApple}
+              disabled={switching}
+              title="AI 譯文可能被原文裡的指令影響；改看 Apple 翻譯的譯文"
+            >
+              {switching ? "改用 Apple 翻譯中…" : "改用 Apple 翻譯"}
+            </button>
+          )}
           <button
-            className="text-button"
-            onClick={onUseApple}
-            disabled={switching}
-            title="AI 譯文可能被原文裡的指令影響；改看 Apple 翻譯的譯文"
+            className="icon-button"
+            onClick={onCopy}
+            aria-label={copied ? "已複製譯文" : "複製譯文"}
+            title={copied ? "已複製" : "複製譯文"}
           >
-            {switching ? "改用 Apple 翻譯中…" : "改用 Apple 翻譯"}
+            {copied ? <CheckIcon /> : <CopyIcon />}
           </button>
         </div>
       )}
@@ -187,5 +217,22 @@ function GlanceContent({
       )}
       <footer className="glance-footer">esc 關閉 · ⌘↩ 展開</footer>
     </>
+  );
+}
+
+function CopyIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.2" aria-hidden="true">
+      <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+      <path d="M10.5 3.5v-.5a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5" />
+    </svg>
+  );
+}
+
+function CheckIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+      <path d="M3.5 8.5l3 3 6-7" />
+    </svg>
   );
 }

@@ -43,6 +43,22 @@ fn hide_glance(app: AppHandle) {
     windows::glance::hide(&app, "frontend");
 }
 
+/// Glance「複製譯文」（計畫 2.7）。Glance 是不搶焦點的浮窗，網頁端 navigator.clipboard 需要焦點，
+/// 所以由後端寫入。紅線：不 log 內容。
+#[tauri::command]
+fn glance_copy(app: AppHandle, text: String) -> Result<(), String> {
+    arboard::Clipboard::new()
+        .and_then(|mut c| c.set_text(text))
+        .map_err(|e| {
+            log::warn!("glance copy failed: {e}");
+            "複製失敗 — 請再試一次".to_string()
+        })?;
+    if windows::glance::is_visible(&app) {
+        windows::glance::touch_idle(&app);
+    }
+    Ok(())
+}
+
 /// 顯示設定視窗並拿到焦點（accessory 下需先 activate）。tray「設定」、Dock reopen、首次引導共用。
 fn show_settings(app: &AppHandle) {
     windows::activate_app();
@@ -137,6 +153,7 @@ pub fn run() {
             glance_activity,
             hide_glance,
             pipeline::glance_use_apple,
+            glance_copy,
             settings::get_settings,
             settings::set_settings,
             settings::set_api_key,

@@ -83,6 +83,28 @@
   outline-offset: 1px;
 }
 
+.icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-3);
+  background: none;
+  border: none;
+  border-radius: var(--radius-control);
+  padding: 4px;
+  cursor: pointer;
+}
+
+.icon-button:hover {
+  color: var(--ink-2);
+  background: var(--paper);
+}
+
+.icon-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 .text-button:disabled {
   color: var(--ink-3);
   cursor: default;
