@@ -16,6 +16,7 @@
 4. **來源語言改在本機判斷**（D6 部分取代），不再依賴 MT 回報。
 5. **新增系統需求章節**（§6.4）；效能目標依實測改寫（§7.1）。
 6. Glance 譯文改為「譯完整段一次顯示」（與現行程式一致；串流逐字顯示經實測體感不佳）。
+7. 2026-12-13 審閱修訂：AI 譯文要有 Apple 參照才當第 1 層（否則標「未經比對」）、「改用 Apple 翻譯」按鈕列為必做、Glance 加「複製譯文」、Workbench 預覽改用 Apple 快速模式、剪貼簿機密標記；清掉 v1／v2 殘留條文（Prompt 範例、串流、KPI）。
 
 **v2：**
 
@@ -65,7 +66,7 @@
 | 觸發 | 雙擊 `⌘ Cmd+C`（300ms 內，可調整） |
 | Focus | **不搶 focus**（macOS non-activating panel） |
 | 內容 | 譯完整段一次顯示，唯讀；標示這次用的引擎（AI 譯文／Apple 翻譯／Google 等） |
-| 行為 | 跟隨游標出現；失焦或閒置數秒自動淡出；`Esc` 關閉 |
+| 行為 | 跟隨游標出現；**點浮窗外面、按 `Esc`、或閒置數秒（滑鼠停在浮窗上不算閒置）就關閉**；提供小圖示「複製譯文」按鈕（v3） |
 | 用途 | 90% 情境：快速瞄一眼意思，不打斷工作流 |
 
 ### 3.2 Workbench 模式（差異化 · P1）
@@ -95,7 +96,9 @@
 
 **4.2 剪貼簿讀取與過濾**
 - 觸發時讀取剪貼簿純文字內容。
-- 排除：圖片、空值、與上次相同的內容。
+- 排除：圖片、空值。
+- **不排除「與上次相同的內容」**：觸發看的是剪貼簿有沒有被重新寫入（`changeCount`），重新複製同一段會照常顯示（命中快取，不重打引擎）；第二下 ⌘C 時剪貼簿沒有更新，則開空白 Workbench。
+- （v3 規劃）剪貼簿帶有密碼管理器的機密標記（`org.nspasteboard.ConcealedType`、`TransientType`）時直接跳過，優先於字串樣式判斷。
 - **密碼/機密內容偵測**：疑似密碼、token、key 的內容**不送出、不翻譯**（見 §9）。
 
 **4.3 語言判斷與目標語言**
@@ -108,25 +111,30 @@
 
 | 順序 | 引擎 | 條件 | 特性 |
 |---|---|---|---|
-| 1 | **Apple 裝置端語言模型**（Foundation Models） | macOS 26+、Apple 晶片、已開 Apple Intelligence | 本機、免 key、品質最好（盲評 88%）；一段話約 1–2 秒 |
+| 1 | **Apple 裝置端語言模型**（Foundation Models） | macOS 26+、Apple 晶片、已開 Apple Intelligence；**且有 Apple Translation 參照可比對**（見下） | 本機、免 key、品質最好（盲評 88%）；一段話約 1–2 秒 |
 | 2 | **Apple Translation**（系統翻譯） | macOS 26.4+、語言包已安裝 | 本機、免 key、較快；也當第 1 層的比對參照與備援 |
 | 3 | **Google／DeepL** | 使用者自填 key | 雲端；品質升級選項，也是舊系統的唯一選項 |
 
 - 前一層不可用、逾時、出錯或被注入防線擋下，就自動改走下一層；使用者可在設定手動指定引擎。
-- **長文**（超過 800 字）不送裝置端模型，直接用 Apple Translation（避免逾時）。
+- **AI 譯文要有參照才算數**（Kim 定案 2026-12-13）：裝置端模型只在 Apple Translation 也能翻（當注入防線的比對參照）時才當第 1 層。沒有參照時（macOS 26.0–26.3，或 26.4+ 但缺語言包）改走 Google／DeepL；連 key 也沒有時，才用裝置端模型並標示「**AI 譯文（未經比對）**」。
+- **長文**：目前超過 800 字不送裝置端模型，直接用 Apple Translation（避免逾時）。上限將依實測**中文、英文分開定**，並為 M1／M2 與用電池降頻留安全餘裕（待量）。
 - **繁中後處理**：只轉 Big5 常用字以外的簡體字，再套 OpenCC 台灣詞彙表（軟件→軟體等）。
 - 結果可 cache（快取鍵含引擎）。
 
 **4.5 Glance 浮窗 UI**
 - macOS non-activating floating panel，always-on-top，不搶 focus。
 - 結構：`原文 / 譯文 / 引擎標示 / [展開到 Workbench] 鈕`。
-- （規劃）AI 譯文與 Apple 翻譯分開標示，並提供「改用 Apple 翻譯」按鈕。
+- **（v3 必做）AI 譯文與 Apple 翻譯分開標示，並提供「改用 Apple 翻譯」按鈕**：規則擋不住「只改一個詞」「多加一句」的竄改，這顆按鈕是最後一道防線。
+- 「AI 譯文（未經比對）」時沒有 Apple 譯文可切，**隱藏或停用**「改用 Apple 翻譯」；若原因是 26.4+ 缺語言包，提示「下載語言包可啟用比對防線」。
+- 缺語言包又沒有雲端 key 時，Glance 直接顯示「語言包還沒下載」與下載位置的提示，不跳系統視窗。
+- 小圖示「複製譯文」按鈕（v3）。
 - `Esc` 或失焦關閉。
 
 ### P1（差異化 — Workbench 模式）
 
 **4.6 可編輯工作台**
 - 原文框可編輯；編輯後 debounce 觸發即時重翻。
+- **重翻策略（v3，Kim 定案 2026-12-13）**：打字時的即時預覽用 **Apple Translation 快速模式**（快、不受注入影響）；停頓較久或手動按鈕才跑裝置端模型（模型全系統一次只處理一個請求、每次約 1–2 秒）。**使用者重新打字時，進行中的 AI 請求一律取消或丟棄結果**，不讓舊的 AI 譯文蓋掉新的預覽。
 - 譯文可直接複製。
 
 **4.7 逐字字典 / 文法（關鍵：字典 ≠ LLM）**
@@ -139,21 +147,9 @@
 - （規劃）Workbench 的 AI 功能可改用 Apple 裝置端模型，沒有 Gemini key 也能用。
 - provider 以介面抽象，方便日後新增（含未來本地模型）。
 
-**4.9 翻譯 Prompt（範例）**
-```
-You are a professional translation assistant.
-
-Rules:
-- Preserve meaning, not literal translation
-- Use natural Traditional Chinese (Taiwan)
-- If technical context exists, use engineering terminology
-- Avoid overly formal tone unless necessary
-- Handle mixed Chinese/English input gracefully
-
-Return:
-1. Translation
-2. Key terms (if any)
-```
+**4.9 翻譯 Prompt**
+- 裝置端模型只要求回傳純譯文（不回關鍵詞、不加說明），提示寫法與預熱規則見 `CLAUDE.md` 與 issues #22。
+- v1 的「回傳 Translation＋Key terms」範例已刪除：Glance 只顯示純譯文，字典改用本地 ECDICT（§4.7）。
 
 ### P1+（規劃 · Apple 裝置端模型帶來的 Workbench 加值，見 plan-apple-engine.md 第三階段）
 - 自訂術語表（實測 16/16 套用）。
@@ -230,7 +226,8 @@ Return:
 ### 6.3 macOS 特定技術點
 - **雙擊偵測**：需全域鍵盤事件監聽（CGEventTap / rdev 等級），無法只靠 Tauri 內建 global-shortcut（它註冊的是單一組合鍵，偵測不了「雙擊」與時間窗）。
 - **Glance 浮窗**：使用 non-activating panel（不搶 focus、不奪走前景 App 的鍵盤焦點），對應 macOS NSPanel 的 nonactivating 行為。
-- **剪貼簿**：Tauri clipboard plugin 或 Rust `arboard` crate。
+- **剪貼簿**：Tauri clipboard plugin 或 Rust `arboard` crate。第二下 ⌘C 成立時，在主執行緒比對 `NSPasteboard.changeCount` 與第一下時記下的值，確認剪貼簿已更新才讀內容。
+- **預熱**：第一下 ⌘C 只記下 `changeCount` 並預熱裝置端模型（固定提示開頭，10 秒內最多一次），**不讀剪貼簿內容**。
 - **串流**：Glance 譯文整段一次顯示（v3）；裝置端模型一律用非串流的 `respond`，因為 Glance 不搶焦點、系統視為背景程序，背景串流更容易被限速。
 - **Apple Translation**：不可在主執行緒同步等結果（會死鎖），所有等待都有逾時。
 - **裝置端模型**：全系統共用、一次只處理一個請求，Sumi 同時只送一個；預熱必須帶與實際提示一致的開頭（issues #22）；「安全過濾」錯誤可能其實是限速，一律視為暫時不可用、改走下一層。
@@ -241,7 +238,8 @@ Return:
 |---|---|
 | macOS 26+、Apple 晶片（M1 以上）、已開 Apple Intelligence | 裝置端模型 → Apple Translation → Google／DeepL |
 | macOS 26.4+、沒開 Apple Intelligence | Apple Translation → Google／DeepL |
-| macOS 12.0–26.3 | Google／DeepL（需 key） |
+| macOS 26.0–26.3、已開 Apple Intelligence | Google／DeepL（需 key）；沒有 key 時用裝置端模型，標示「AI 譯文（未經比對）」 |
+| macOS 12.0–26.3（其他） | Google／DeepL（需 key） |
 
 - App 最低系統版本 **macOS 12.0**（`Info.plist` 的 `LSMinimumSystemVersion`）。
 - Apple Translation 需下載對應語言包（引導頁與設定頁下載，Glance 永遠不跳系統視窗）。
@@ -287,7 +285,8 @@ macOS 全域鍵盤監聽**必須授予「輔助使用 (Accessibility)」權限**
 主要使用者是工程師，會複製 log、內部 Jira、可能誤複製密碼。每次翻譯都把這些丟給第三方 LLM API 是真實風險。因此隱私不只是合規，而是**對工程師最有說服力的賣點**。
 
 - **不永久儲存** clipboard 內容（本地歷史為選用、預設關閉）。
-- **密碼/機密偵測**：疑似密碼、API key、token 的內容自動跳過、不送出。
+- **密碼/機密偵測**：疑似密碼、API key、token 的內容自動跳過、不送出；（v3 規劃）剪貼簿帶密碼管理器機密標記時直接跳過。
+- **預熱不讀剪貼簿**：第一下 ⌘C 只預熱模型，不讀取、不處理任何剪貼簿內容。
 - **排除規則**：可設定特定 App 或樣式的內容不觸發 / 不送出。
 - **引擎選擇透明化**：清楚標示哪些是本地、哪些送雲端。
 - **預設本機翻譯**（v3）：Apple 裝置端模型與 Apple Translation 都在 Mac 上執行，文字不離開這台電腦；只有使用者選用 Google／DeepL／Gemini 時才送雲端。不使用 Apple 的雲端模型（Private Cloud Compute）做翻譯。
@@ -315,9 +314,9 @@ macOS 全域鍵盤監聽**必須授予「輔助使用 (Accessibility)」權限**
 - Workbench：展開率與展開後的編輯/查詞次數（衡量差異化是否被使用）。
 
 **UX KPI**
-- Glance 體感 < 1 秒。
+- Glance 等待時間：MT 路徑 < 800ms；Apple 裝置端模型中位數約 1.06 秒、p90 約 1.7 秒（§7.1 實測）。
 - 不打斷工作流。
-- 權限/key 設定一次完成率（onboarding 是否順）。
+- 權限與語言包設定一次完成率（v3 免 key；onboarding 是否順）。
 
 ---
 
@@ -325,7 +324,7 @@ macOS 全域鍵盤監聽**必須授予「輔助使用 (Accessibility)」權限**
 
 | 階段 | 內容 | 目的 |
 |---|---|---|
-| **P0 / V1** | Glance 模式：雙擊觸發 + 快翻串流 + 浮窗 + 權限 onboarding | 驗證最難的技術點（熱鍵/權限/剪貼簿），養成習慣 |
+| **P0 / V1** | Glance 模式：雙擊觸發 + 快翻（整段一次顯示）+ 浮窗 + 權限 onboarding | 驗證最難的技術點（熱鍵/權限/剪貼簿），養成習慣 |
 | **P1** | Workbench 模式：可編輯重翻 + 字典 + 文法（接 Gemini） | 接上差異化，留存 |
 | **Apple 本機引擎**（v3，進行中） | 三層引擎、免 key 預設、注入防線、繁中後處理、本機語言判斷；之後是設定頁／引導、Workbench 的 AI 加值 | 降低上手門檻，預設本機翻譯 |
 | **P2 / V2+** | 工程模式、OCR、個人化、本地模型、Smart actions | 擴張與深化 |

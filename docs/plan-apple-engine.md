@@ -56,6 +56,7 @@
 | 1.5 | 輸出檢查＋提示注入防線 | 裝置端模型與 Apple Translation **同時翻**，任一條成立就改顯示 Apple 譯文：①看起來沒翻（`looks_untranslated`）②原文數字（含國字＋點／月／日／號／時；數量級與英文數字字換算後比，如 4.2 billion＝42 億、thirty＝三十）AI 譯文沒有、Apple 譯文有（兩邊都沒有視為同一種換算寫法而放行；拿不到 Apple 時要全部出現在 AI 譯文） ③AI 譯文不到 Apple 的 0.7 倍（3b 起；原 0.6） ④用詞重疊 Dice < 0.15（Apple 譯文 ≥20 字才比）。spike 實作：`fm_reject_reason`；驗證：中招 13/13 擋下、正常題組除長文外 0 誤判；Kim 實機 6 段全對。代價：同時跑讓等待平均多約 0.5 秒。**先驗證替代方案**「AI 譯文長度÷原文長度」（不跑 Apple、省 0.5 秒，只適用中英），用新樣本定門檻後再選 | `providers/apple_fm.rs`、`router.rs` | 中 | **完成（3b，2026-12-13）**：比對參照改用 lowLatency、長度門檻 0.7；被換掉時改跑 highFidelity 顯示；lowLatency 失敗立刻改 highFidelity 當參照，並記住該語言對（逾時不記）；兩者都失敗只剩「沒翻＋數字」檢查。長文 >800 字維持不走 AI，不做逐句邊翻邊顯示。數字比對改用研究 R3 正向版（2026-12-13，不做反向、長度上限、風險物、否定詞） |
 | 1.6 | 預熱 | 雙擊的第一下 ⌘C 就預熱，10 秒內最多一次；裝置端模型的 `prewarm` **必須帶與實際提示一致的 promptPrefix**（issues #22：不帶會讓模型照抄原文） | `monitor/`、`swift/` | 小 | 完成（2026-12-11） |
 | 1.7 | 長文切段 | 裝置端模型 context 有限（macOS 26 約 4K、27 約 8K tokens），超過就依段落切或改走 Apple Translation | `providers/apple_fm.rs` | 中 | 完成（2026-12-11；未做切段） |
+| 1.7b | 長文上限依實測定 | 研究 session 第二輪後量中文、英文各自的逾時界線，上限分開定並為 M1／M2、用電池降頻留安全餘裕（現行一律 800 字元） | `providers/apple_fm.rs` | 小 | 待量 |
 | 1.8 | 語言判斷 | 決策 C 的純函式 `detect_source(text)`，附單元測試（spike 已有 20 個邊界測例與日韓測例） | `router.rs` | 小 | 完成（2026-12-11；待 Kim 獨立測例複驗） |
 | 1.9 | 繁中後處理 | 決策 F：Big5 閘門＋台灣詞彙表；44 個歧義字和「超时→超時」寫成單元測試 | Swift／Rust 純函式 | 小 | 完成（2026-12-11） |
 | 1.10 | 提示與安全過濾設定 | 裝置端模型用 `permissiveContentTransformations`（預設過濾會誤擋無害句子）、greedy、每次新 session、只用純文字輸出（結構化輸出即使寬鬆仍會誤擋） | `swift/` | 小 | 完成（2026-12-11，隨 1.1） |
@@ -72,6 +73,11 @@
 | 2.2 | 新使用者引導 | 權限 → 偵測可用引擎 → 必要時下載語言包 → 當場試翻一次；key 改成「想要更好品質」的升級選項 | 引導頁 |
 | 2.3 | Glance | 維持譯完後整段一次顯示（Kim 偏好，2026-12-11）；**分開標示「AI 譯文」與「Apple 翻譯」**（現在都標 Apple），並提供「改用 Apple 翻譯」按鈕，作為注入防線的最後一道人為檢查 | `src/glance/` |
 | 2.4 | 語言包下載 | Glance 遇到 NotInstalled **不跳任何 UI**，只顯示訊息並退回；下載只在引導頁和設定頁，做法是自己的 NSPanel 掛 `.translationTask` 呼叫 `prepareTranslation()` | `swift/`、`SettingsView.tsx` |
+| 2.5 | **AI 要有參照才當第 1 層**（Kim 定案 2026-12-13） | 裝置端模型只在 Apple Translation 也能翻（當比對參照）時才用；沒有參照（26.0–26.3，或 26.4+ 缺語言包）改走 MT；連 key 也沒有才用裝置端模型，標示「AI 譯文（未經比對）」，並**隱藏或停用**「改用 Apple 翻譯」；若是缺語言包，提示「下載語言包可啟用比對防線」 | `router.rs`、`src/glance/` |
+| 2.6 | **2.3 的「改用 Apple 翻譯」按鈕升為發布前必做** | 規則擋不住「只改一個詞」「多加一句」的竄改（研究 A05、B24），按鈕是最後一道防線 | `src/glance/` |
+| 2.7 | Glance「複製譯文」小圖示按鈕（Kim 定案 2026-12-13） | 輕量圖示，方便只想複製貼走的情境 | `src/glance/` |
+| 2.8 | 剪貼簿機密標記 | 剪貼簿帶 `org.nspasteboard.ConcealedType` 或 `TransientType`（密碼管理器）就直接跳過、不翻譯，優先於字串樣式判斷 | `monitor/` |
+| 2.9 | **Workbench 重翻策略**（Kim 定案 2026-12-13） | 打字預覽用 Apple Translation **快速模式**；停頓較久或手動按鈕才跑裝置端模型；**重新打字時取消或丟棄進行中的 AI 請求**，舊結果不可蓋掉新預覽 | `src/workbench/`、`workbench.rs`、`router.rs` |
 
 ---
 
