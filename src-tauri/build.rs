@@ -26,6 +26,7 @@ fn build_apple_bridge() {
         .unwrap_or_else(|| xcrun(&["--show-sdk-version"]));
     let installed_source = sdk_at_least(&sdk_version, 26, 0);
     let strategy_api = sdk_at_least(&sdk_version, 26, 4);
+    require_full_apple_engine(&sdk_version, strategy_api);
 
     let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
         Ok("x86_64") => "x86_64",
@@ -69,6 +70,30 @@ fn build_apple_bridge() {
     println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
     println!("cargo:rustc-link-arg=-Wl,-weak_framework,Translation");
     println!("cargo:rustc-link-arg=-Wl,-weak_framework,FoundationModels");
+}
+
+/// 計畫 2.12：CI 禁止默默降級。`SUMI_REQUIRE_APPLE_ENGINE=1`（release.yml 打包時開啟）時，
+/// SDK 不到 26.4 或缺 Translation／FoundationModels framework 就讓建置失敗，不准發出沒有 Apple 引擎的 DMG。
+/// 不設開關時照常降級建置（本機舊 Xcode 也能開發），但印出 cargo 警告。
+fn require_full_apple_engine(sdk_version: &str, strategy_api: bool) {
+    println!("cargo:rerun-if-env-changed=SUMI_REQUIRE_APPLE_ENGINE");
+    let required = std::env::var("SUMI_REQUIRE_APPLE_ENGINE").is_ok_and(|v| v == "1");
+    let sdk = xcrun(&["--show-sdk-path"]);
+    let missing: Vec<&str> = ["Translation", "FoundationModels"]
+        .into_iter()
+        .filter(|f| !PathBuf::from(&sdk).join(format!("System/Library/Frameworks/{f}.framework")).exists())
+        .collect();
+    if strategy_api && missing.is_empty() {
+        return;
+    }
+    let why = format!(
+        "macOS SDK {sdk_version}（需要 ≥ 26.4）{}",
+        if missing.is_empty() { String::new() } else { format!("，缺 {} framework", missing.join("、")) }
+    );
+    if required {
+        panic!("SUMI_REQUIRE_APPLE_ENGINE=1：{why}，Apple 本機引擎不完整，停止建置。請改用 Xcode 26.4 以上。");
+    }
+    println!("cargo:warning=Apple 本機引擎降級建置：{why}");
 }
 
 fn sdk_at_least(version: &str, major: u32, minor: u32) -> bool {

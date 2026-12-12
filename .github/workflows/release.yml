@@ -18,7 +18,9 @@ concurrency:
 # 簽署來源證明與建立 Release 的寫入權限只在 publish，那裡不跑任何第三方套件。
 jobs:
   build:
-    runs-on: macos-latest
+    # 釘 macos-26（2026-11 映像：預設 Xcode 26.6、macOS SDK 26.5，另裝有 Xcode 26.4.1）。
+    # 不用 macos-latest：映像搬家時工具鏈會默默換掉。macos-15 的 SDK 只到 26.2，會缺 Apple 引擎。
+    runs-on: macos-26
     timeout-minutes: 40
     permissions:
       contents: read
@@ -49,6 +51,12 @@ jobs:
           echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
 
+      # 方便日後查是哪一版 Xcode／SDK 打包的；SDK 不夠新時下面的建置會因 SUMI_REQUIRE_APPLE_ENGINE 失敗。
+      - name: Show the Xcode and SDK versions
+        run: |
+          xcodebuild -version
+          echo "macOS SDK $(xcrun --show-sdk-version)"
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
@@ -73,7 +81,10 @@ jobs:
           npm test
           (cd src-tauri && cargo test --lib --locked)
 
+      # 計畫 2.12：偵測不到 SDK ≥ 26.4（含 Translation、FoundationModels）就讓建置失敗，不發沒有 Apple 引擎的 DMG。
       - name: Build the app
+        env:
+          SUMI_REQUIRE_APPLE_ENGINE: "1"
         run: npm run tauri build -- --bundles app,dmg -- --locked
 
       - name: Verify the signature
