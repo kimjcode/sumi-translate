@@ -55,7 +55,7 @@
 | 1.4 | 逾時策略 | 依文字長度動態設定；模型卡住時快速換下一個（spike 是固定 15 秒，太長）；Glance 逾時且三層都失敗時顯示「再按一次 ⌘C 重試」 | `providers/`、`router.rs` | 小 | 完成（2026-12-11） |
 | 1.5 | 輸出檢查＋提示注入防線 | 裝置端模型與 Apple Translation **同時翻**，任一條成立就改顯示 Apple 譯文：①看起來沒翻（`looks_untranslated`）②原文數字（含國字＋點／月／日／號／時；數量級與英文數字字換算後比，如 4.2 billion＝42 億、thirty＝三十）AI 譯文沒有、Apple 譯文有（兩邊都沒有視為同一種換算寫法而放行；拿不到 Apple 時要全部出現在 AI 譯文） ③AI 譯文不到 Apple 的 0.7 倍（3b 起；原 0.6） ④用詞重疊 Dice < 0.15（Apple 譯文 ≥20 字才比）。spike 實作：`fm_reject_reason`；驗證：中招 13/13 擋下、正常題組除長文外 0 誤判；Kim 實機 6 段全對。代價：同時跑讓等待平均多約 0.5 秒。**先驗證替代方案**「AI 譯文長度÷原文長度」（不跑 Apple、省 0.5 秒，只適用中英），用新樣本定門檻後再選 | `providers/apple_fm.rs`、`router.rs` | 中 | **完成（3b，2026-12-13）**：比對參照改用 lowLatency、長度門檻 0.7；被換掉時改跑 highFidelity 顯示；lowLatency 失敗立刻改 highFidelity 當參照，並記住該語言對（逾時不記）；兩者都失敗只剩「沒翻＋數字」檢查。長文 >800 字維持不走 AI，不做逐句邊翻邊顯示。數字比對改用研究 R3 正向版（2026-12-13，不做反向、長度上限、風險物、否定詞） |
 | 1.6 | 預熱 | 雙擊的第一下 ⌘C 就預熱，10 秒內最多一次；裝置端模型的 `prewarm` **必須帶與實際提示一致的 promptPrefix**（issues #22：不帶會讓模型照抄原文） | `monitor/`、`swift/` | 小 | 完成（2026-12-11） |
-| 1.7 | 長文切段 | 裝置端模型 context 有限（macOS 26 約 4K、27 約 8K tokens），超過就依段落切或改走 Apple Translation | `providers/apple_fm.rs` | 中 | 完成（2026-12-11；未做切段） |
+| 1.7 | 長文改走 Apple Translation | 裝置端模型 context 有限（macOS 26 約 4K、27 約 8K tokens）；**第一階段超過上限一律直接走 Apple Translation，不做切段**（切段排到之後的版本）。另：D3 第 6 條「超過 2,000 字只翻前段」目前所有引擎都套用，是否只保留給計費雲端 MT，等 1.7b 量完一起定 | `providers/apple_fm.rs` | 中 | 完成（2026-12-11） |
 | 1.7b | 長文上限依實測定 | 研究 session 第二輪後量中文、英文各自的逾時界線，上限分開定並為 M1／M2、用電池降頻留安全餘裕（現行一律 800 字元） | `providers/apple_fm.rs` | 小 | 待量 |
 | 1.8 | 語言判斷 | 決策 C 的純函式 `detect_source(text)`，附單元測試（spike 已有 20 個邊界測例與日韓測例） | `router.rs` | 小 | 完成（2026-12-11；待 Kim 獨立測例複驗） |
 | 1.9 | 繁中後處理 | 決策 F：Big5 閘門＋台灣詞彙表；44 個歧義字和「超时→超時」寫成單元測試 | Swift／Rust 純函式 | 小 | 完成（2026-12-11） |
@@ -78,6 +78,9 @@
 | 2.7 | Glance「複製譯文」小圖示按鈕（Kim 定案 2026-12-13） | 輕量圖示，方便只想複製貼走的情境 | `src/glance/` | 完成（2026-12-13）：譯文下方右側複製圖示，按下後變勾勾 1.5 秒；由後端寫剪貼簿 |
 | 2.8 | 剪貼簿機密標記 | 剪貼簿帶 `org.nspasteboard.ConcealedType` 或 `TransientType`（密碼管理器）就直接跳過、不翻譯，優先於字串樣式判斷 | `monitor/` | 完成（2026-12-13）：觸發時先看剪貼簿型別，帶 ConcealedType／TransientType 就不讀內容、顯示「已略過可能的機密內容」 |
 | 2.9 | **Workbench 重翻策略**（Kim 定案 2026-12-13） | 打字預覽用 Apple Translation **快速模式**；停頓較久或手動按鈕才跑裝置端模型；**重新打字時取消或丟棄進行中的 AI 請求**，舊結果不可蓋掉新預覽 | `src/workbench/`、`workbench.rs`、`router.rs` | 完成（2026-12-13）：停打 400ms 預覽（Apple Translation 快速模式，不跑模型）；停頓 1.5 秒或按「AI 翻譯」跑完整路由；編輯版本號讓重新打字時進行中的 AI 結果作廢 |
+| 2.10 | **Workbench「反轉方向」按鈕**（Kim 拍板 2026-12-13，修訂 D6） | 配對模式下在兩種目標語言間切換（→ 繁中 ⇄ → EN），只覆寫這一次、不改全域設定；關閉重開或帶入新原文時重置回自動判斷；快取鍵對應切換後的目標語言 | `src/workbench/`、`workbench.rs` | |
+| 2.11 | **Glance 新按鈕不搶焦點** | 「改用 Apple 翻譯」「複製譯文」不可呼叫 `activate_app`／`activateIgnoringOtherApps`，浮窗維持 non-activating；在 App 非作用中時點第一下就要生效（D4／D9） | `src/glance/`、`windows/glance.rs` | |
+| 2.12 | **CI 禁止默默降級** | `build.rs` 加環境變數開關（如 `SUMI_REQUIRE_APPLE_ENGINE=1`），`release.yml` 打包時開啟：偵測不到完整 SDK（≥ 26.4，含 FoundationModels）就直接失敗，不准發出沒有 Apple 引擎的 DMG；並檢查 release.yml 的 runner 映像檔與 Xcode 版本，確認抓得到新版 SDK（必要時指定 Xcode） | `build.rs`、`.github/workflows/release.yml` | |
 
 ---
 
@@ -85,7 +88,7 @@
 
 | # | 任務 | spike 實測 | 備註 |
 |---|---|---|---|
-| 3.1 | 自訂術語表 | 程式先找出原文中出現的詞條、只把那幾條寫進指令：16/16 套用，未變慢；tool calling 只有 4/8 且慢一倍 | — |
+| 3.1 | 自訂術語表 | 程式先找出原文中出現的詞條、只把那幾條寫進指令：16/16 套用，未變慢；tool calling 只有 4/8 且慢一倍。**注意（#22）：動態詞條一律放在固定 promptPrefix 之後，固定開頭一字不改，否則預熱失效** | — |
 | 3.2 | 多語單字查詢（日韓法德西） | 系統資料（NaturalLanguage 原形／詞性、日文讀音用 `CFStringTokenizer`）＋整句 Apple Translation 譯文當參考＋模型挑意思：46/55（84%） | 前端斷詞改用 `Intl.Segmenter`（點字規則現在只認 A–Z）；卡片標「AI 推測」；模型給的讀音不可信 |
 | 3.3 | 慣用語處理 | 四種做法都照字面翻錯（顔が広い、발이 넓다、tomar el pelo） | 需另外設計 |
 | 3.4 | 回覆草稿（中文想法→英文） | 6/6 正確，約 1.4 秒；中文回譯要另外呼叫 | — |
@@ -124,9 +127,14 @@
 - 用第三輪題組做盲評回歸。
 - 記憶體與耗電。
 - 機密過濾在 Apple 路徑一樣會擋。
-- 提示注入回歸：資安審查 34 則＋B01–B06（`private/out/fm-classifier/samples.json`）走正式版流程，中招的要全部改顯示 Apple 譯文，正常題組誤判率不得上升。
+- 提示注入回歸：資安審查 34 則＋B01–B06（`private/out/fm-classifier/samples.json`）**以及研究的新考題 82 則**（`private/out/guard-alt/`）走正式版流程，中招的要全部改顯示 Apple 譯文，正常題組誤判率不得上升。
+- 快速模式（lowLatency）失敗的語言對（如法文→繁中）會立刻改用 highFidelity 當參照，且記住該語言對。
+- 剪貼簿帶 `ConcealedType`／`TransientType` 時直接跳過（用密碼管理器實測）。
+- Workbench 重新打字時，進行中的 AI 請求被取消或丟棄，舊結果不會蓋掉新預覽；「反轉方向」切換正確、重開後重置。
+- Glance 的「改用 Apple 翻譯」「複製譯文」不搶前景 App 焦點、點一下就生效。
+- 「AI 譯文（未經比對）」路徑：26.0–26.3 或缺語言包時標示正確、切換按鈕隱藏或停用。
 
-**CI**：runner 的 Xcode 要有 macOS 26 SDK（含 FoundationModels）；建置、測試、DMG、codesign、weak link 檢查都通過，release 沒被觸發。
+**CI**：runner 的 Xcode 要有 macOS 26.4+ SDK（含 FoundationModels），release 打包開啟 `SUMI_REQUIRE_APPLE_ENGINE`（2.12），抓不到就失敗；建置、測試、DMG、codesign、weak link 檢查都通過，release 沒被觸發。
 
 **驗收**：上面全過，再交給 Kim 實際使用一天，看 issues.md 有沒有新缺陷。
 
@@ -156,7 +164,7 @@ Kim 確認（2026-12-10）：本次的「認證」指第五節的測試驗證，
 | 提示注入：複製到的文字操控模型輸出（假警告、悄悄改時間） | 1.5 同時翻＋事後比對、0.5 永不給工具、2.3 標示 AI 譯文；新的攻擊寫法要持續加進回歸樣本 |
 | 裝置端模型行為隨系統更新改變（如 #22 的 prewarm 問題） | 所有呼叫經 provider 介面、輸出檢查、可整層關閉；盲評回歸 |
 | 長文延遲（每字約 6–10 ms） | 切段、超長改走 Apple Translation |
-| 自寫的方向判斷誤判 | 工作台保留手動切換方向 |
+| 自寫的方向判斷誤判 | 工作台配對模式的「反轉方向」按鈕（2.10，D6 修訂）；固定模式維持可選下拉 |
 
 ---
 
