@@ -86,6 +86,9 @@ pub enum WbTranslation {
         truncated: bool,
         /// 解析後實際翻成的目標語言（配對模式下由路由決定）。
         target_lang: String,
+        /// 譯文來源與引擎名稱（工具列標示用）。
+        origin: crate::router::Origin,
+        engine: String,
     },
     /// 疑似機密 → 不送出（沿用 P0 過濾層紅線）。
     Secret,
@@ -161,11 +164,20 @@ pub fn close_workbench(app: AppHandle) {
     wb_window::hide(&app);
 }
 
-/// 編輯原文後重翻：沿用 P0 過濾層（機密內容仍不送出），走既有 MT provider。
+/// 重翻模式（計畫 2.9）：打字預覽只用 Apple Translation 快速模式；停頓較久或手動才跑完整路由（含裝置端模型）。
+#[derive(Clone, Copy, Debug, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WbMode {
+    Preview,
+    Full,
+}
+
+/// 編輯原文後重翻：沿用 P0 過濾層（機密內容仍不送出）。
 #[tauri::command]
 pub async fn workbench_translate(
     app: AppHandle,
     text: String,
+    mode: WbMode,
 ) -> WbTranslation {
     // M2：每次重翻領一個序號；await 回來後若已非最新就回 Stale，前端丟棄。
     // 比照 Glance（pipeline 的 request_seq），避免連續編輯時較早送出、較晚回的請求蓋掉新譯文。
@@ -178,8 +190,8 @@ pub async fn workbench_translate(
         filter::Classification::Empty => WbTranslation::Empty,
         filter::Classification::Secret => WbTranslation::Secret,
         // Workbench 是使用者主動編輯，URL/路徑也照翻（仍經機密過濾，紅線不變）。
-        filter::Classification::UrlOrPath => run_mt(&app, text.trim().to_string(), false).await,
-        filter::Classification::Text { text, truncated } => run_mt(&app, text, truncated).await,
+        filter::Classification::UrlOrPath => run_mt(&app, text.trim().to_string(), false, mode).await,
+        filter::Classification::Text { text, truncated } => run_mt(&app, text, truncated, mode).await,
     };
     if app.state::<WorkbenchState>().mt_seq.load(Ordering::SeqCst) != seq {
         return WbTranslation::Stale;
@@ -187,7 +199,7 @@ pub async fn workbench_translate(
     result
 }
 
-async fn run_mt(app: &AppHandle, text: String, truncated: bool) -> WbTranslation {
+async fn run_mt(app: &AppHandle, text: String, truncated: bool, mode: WbMode) -> WbTranslation {
     let settings = app.state::<SettingsState>();
     let snapshot = settings.snapshot();
     let provider = snapshot.provider;
@@ -195,10 +207,16 @@ async fn run_mt(app: &AppHandle, text: String, truncated: bool) -> WbTranslation
     let api_key = settings.api_key(provider);
     let client = app.state::<WorkbenchState>().dict_client.clone();
     // 走路由層：配對模式會自動解析方向、依 D14 選引擎（與 Glance 一致）。
-    match crate::router::translate_routed(&snapshot, provider, api_key.as_deref(), &client, &text).await {
+    let routed = match mode {
+        WbMode::Preview => {
+            crate::router::translate_preview(&snapshot, provider, api_key.as_deref(), &client, &text).await
+        }
+        WbMode::Full => crate::router::translate_routed(&snapshot, provider, api_key.as_deref(), &client, &text).await,
+    };
+    match routed {
         Ok(routed) => {
             log::info!(
-                "workbench re-translated {} chars via {} → {}",
+                "workbench {mode:?} re-translated {} chars via {} → {}",
                 text.chars().count(),
                 routed.engine,
                 routed.target_lang
@@ -208,6 +226,8 @@ async fn run_mt(app: &AppHandle, text: String, truncated: bool) -> WbTranslation
                 detected_source: routed.detected_source,
                 truncated,
                 target_lang: routed.target_lang,
+                origin: routed.origin,
+                engine: routed.engine,
             }
         }
         Err(e) => WbTranslation::Error {

@@ -77,7 +77,7 @@
 | 2.6 | **2.3 的「改用 Apple 翻譯」按鈕升為發布前必做** | 規則擋不住「只改一個詞」「多加一句」的竄改（研究 A05、B24），按鈕是最後一道防線 | `src/glance/` | 完成（2026-12-13）：比對過的 AI 譯文下方「改用 Apple 翻譯」按鈕，按下以 highFidelity 重翻並改標「Apple 翻譯」；未經比對時隱藏 |
 | 2.7 | Glance「複製譯文」小圖示按鈕（Kim 定案 2026-12-13） | 輕量圖示，方便只想複製貼走的情境 | `src/glance/` | 完成（2026-12-13）：譯文下方右側複製圖示，按下後變勾勾 1.5 秒；由後端寫剪貼簿 |
 | 2.8 | 剪貼簿機密標記 | 剪貼簿帶 `org.nspasteboard.ConcealedType` 或 `TransientType`（密碼管理器）就直接跳過、不翻譯，優先於字串樣式判斷 | `monitor/` | 完成（2026-12-13）：觸發時先看剪貼簿型別，帶 ConcealedType／TransientType 就不讀內容、顯示「已略過可能的機密內容」 |
-| 2.9 | **Workbench 重翻策略**（Kim 定案 2026-12-13） | 打字預覽用 Apple Translation **快速模式**；停頓較久或手動按鈕才跑裝置端模型；**重新打字時取消或丟棄進行中的 AI 請求**，舊結果不可蓋掉新預覽 | `src/workbench/`、`workbench.rs`、`router.rs` | |
+| 2.9 | **Workbench 重翻策略**（Kim 定案 2026-12-13） | 打字預覽用 Apple Translation **快速模式**；停頓較久或手動按鈕才跑裝置端模型；**重新打字時取消或丟棄進行中的 AI 請求**，舊結果不可蓋掉新預覽 | `src/workbench/`、`workbench.rs`、`router.rs` | 完成（2026-12-13）：停打 400ms 預覽（Apple Translation 快速模式，不跑模型）；停頓 1.5 秒或按「AI 翻譯」跑完整路由；編輯版本號讓重新打字時進行中的 AI 結果作廢 |
 
 ---
 

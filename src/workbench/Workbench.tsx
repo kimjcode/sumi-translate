@@ -16,9 +16,10 @@ import {
 } from "../services/api";
 import DictionaryCard, { DictCardState } from "./DictionaryCard";
 import { wordAtCaret, sentenceAtCaret } from "./caretText";
+import { AI_IDLE_MS, PREVIEW_DEBOUNCE_MS, shouldApply, WbMode } from "./retranslate";
+import { Origin, originLabel } from "../glance/origin";
 import "./Workbench.css";
 
-const RETRANSLATE_DEBOUNCE_MS = 400;
 const NARROW_BREAKPOINT = 520;
 
 // Session 快取一筆：字典結果（命中）或單一 AI 字義（查無）。done = 可命中（AI 字義已結束）。
@@ -34,7 +35,8 @@ export default function Workbench() {
   const [original, setOriginal] = useState("");
   const [translated, setTranslated] = useState("");
   const [targetLang, setTargetLang] = useState("zh-TW");
-  const [provider, setProvider] = useState("");
+  // 目前譯文的來源標示（計畫 2.9）；null＝從 Glance 帶入、尚未重翻。
+  const [source, setSource] = useState<{ origin: Origin; engine: string; preview: boolean } | null>(null);
   const [langMode, setLangMode] = useState<LangMode>("pairing");
   const [status, setStatus] = useState<string>("");
   const [narrow, setNarrow] = useState(false);
@@ -42,7 +44,11 @@ export default function Workbench() {
 
   const rootRef = useRef<HTMLDivElement>(null);
   const originalRef = useRef<HTMLTextAreaElement>(null);
-  const debounceTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const previewTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const aiTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // 編輯版本號：每次改原文 +1；回來的結果版本不是最新就丟掉（重新打字時作廢進行中的 AI 請求）。
+  const rev = useRef(0);
+  const fullShownRev = useRef<number | null>(null);
   const defSeq = useRef(0);
   // Session 快取：鍵 = 還原後原形 + 語言方向；in-memory，applyInput（關閉再開）時清空。
   const cache = useRef<Map<string, CacheEntry>>(new Map());
@@ -52,6 +58,10 @@ export default function Workbench() {
     setOriginal(input.original);
     setTranslated(input.translated);
     setTargetLang(input.target_lang);
+    setSource(null);
+    rev.current += 1; // 作廢上一次內容的重翻
+    clearTimeout(previewTimer.current);
+    clearTimeout(aiTimer.current);
     setStatus("");
     setCard(null); // 清掉上一次殘留的單字卡
     defSeq.current = 0; // 作廢上一次的串流
@@ -75,7 +85,6 @@ export default function Workbench() {
       if (input) applyInput(input);
     });
     api.getSettings().then((s) => {
-      setProvider(s.provider);
       setLangMode(s.lang_mode);
     });
     const unInput = listen<WorkbenchInput>(WORKBENCH_INPUT_EVENT, (e) => applyInput(e.payload));
@@ -148,12 +157,17 @@ export default function Workbench() {
   }, []);
 
   const retranslate = useCallback(
-    (text: string) => {
-      api.workbenchTranslate(text).then((res: WbTranslation) => {
+    (text: string, mode: WbMode) => {
+      const myRev = rev.current;
+      if (mode === "full") setStatus("AI 翻譯中…");
+      api.workbenchTranslate(text, mode).then((res: WbTranslation) => {
+        if (!shouldApply(mode, myRev, rev.current, fullShownRev.current)) return;
+        if (mode === "full") fullShownRev.current = myRev;
         switch (res.kind) {
           case "ok":
             setTranslated(res.translated);
             setTargetLang(res.target_lang); // 配對模式：反映解析後的方向
+            setSource({ origin: res.origin, engine: res.engine, preview: mode === "preview" });
             setStatus(res.truncated ? "（已截斷）" : "");
             break;
           case "secret":
@@ -168,7 +182,8 @@ export default function Workbench() {
             // 已被更新的編輯取代：忽略，不回填（避免舊譯文蓋掉新的）。
             break;
           case "error":
-            setStatus(res.message);
+            // 預覽失敗（例如沒有 Apple Translation 也沒有 key）不打擾，等停頓後的完整翻譯回報。
+            if (mode === "full") setStatus(res.message);
             break;
         }
       });
@@ -176,17 +191,38 @@ export default function Workbench() {
     [],
   );
 
+  // 排程重翻：先快速預覽，停頓較久再跑 AI。版本號 +1 讓進行中的舊請求作廢。
+  const scheduleRetranslate = (value: string, previewDelay: number) => {
+    rev.current += 1;
+    clearTimeout(previewTimer.current);
+    clearTimeout(aiTimer.current);
+    previewTimer.current = setTimeout(() => retranslate(value, "preview"), previewDelay);
+    aiTimer.current = setTimeout(() => retranslate(value, "full"), AI_IDLE_MS);
+  };
+
   const onOriginalChange = (value: string) => {
     setOriginal(value);
     setStatus("");
-    clearTimeout(debounceTimer.current);
-    debounceTimer.current = setTimeout(() => retranslate(value), RETRANSLATE_DEBOUNCE_MS);
+    scheduleRetranslate(value, PREVIEW_DEBOUNCE_MS);
   };
 
   const onTargetLangChange = (value: string) => {
     setTargetLang(value);
-    api.getSettings().then((s) => api.setSettings({ ...s, target_lang: value }));
-    if (original.trim()) retranslate(original);
+    api
+      .getSettings()
+      .then((s) => api.setSettings({ ...s, target_lang: value }))
+      .then(() => {
+        if (original.trim()) scheduleRetranslate(original, 0);
+      });
+  };
+
+  // 手動「AI 翻譯」：不等停頓，直接跑完整路由。
+  const onAiNow = () => {
+    if (!original.trim()) return;
+    clearTimeout(aiTimer.current);
+    clearTimeout(previewTimer.current);
+    rev.current += 1;
+    retranslate(original, "full");
   };
 
   // 點選原文一個字 → 詞形還原 → 查 session 快取 → 命中即回；未命中才查 ECDICT / Gemini。
@@ -326,7 +362,20 @@ export default function Workbench() {
               ))}
             </select>
           )}
-          {provider && <span className="wb-provider">{provider === "google" ? "Google" : "DeepL"}</span>}
+          {source && (
+            <span className="wb-provider">
+              {originLabel(source.origin, source.engine)}
+              {source.preview ? " · 預覽" : ""}
+            </span>
+          )}
+          <button
+            className="wb-copy"
+            onClick={onAiNow}
+            disabled={!original.trim()}
+            title="不等停頓，直接用 Apple AI 模型翻譯（與 Apple 翻譯比對）"
+          >
+            AI 翻譯
+          </button>
           <button className="wb-copy" onClick={copyTranslation}>
             複製譯文
           </button>

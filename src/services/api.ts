@@ -1,6 +1,7 @@
 // 呼叫後端的前端封裝。前端絕不直接打第三方 API（架構紅線）。
 import { invoke } from "@tauri-apps/api/core";
 import type { Origin } from "../glance/origin";
+import type { WbMode } from "../workbench/retranslate";
 
 export type Provider = "google" | "deepl";
 
@@ -32,6 +33,8 @@ export type WbTranslation =
       detected_source: string | null;
       truncated: boolean;
       target_lang: string;
+      origin: Origin;
+      engine: string;
     }
   | { kind: "secret" }
   | { kind: "empty" }
@@ -107,7 +110,8 @@ export const api = {
     invoke<void>("open_workbench", { original, translated, targetLang }),
   getWorkbenchInput: () => invoke<WorkbenchInput | null>("get_workbench_input"),
   closeWorkbench: () => invoke<void>("close_workbench"),
-  workbenchTranslate: (text: string) => invoke<WbTranslation>("workbench_translate", { text }),
+  workbenchTranslate: (text: string, mode: WbMode) =>
+    invoke<WbTranslation>("workbench_translate", { text, mode }),
   dictionaryLookup: (word: string) => invoke<DictLookup>("dictionary_lookup", { word }),
   geminiDefine: (word: string, sentence: string, targetLang: string) =>
     invoke<number>("gemini_define", { word, sentence, targetLang }),

@@ -609,6 +609,58 @@ pub async fn apple_translation_only(src: &str, tgt: &str, text: &str) -> Result<
         .map(|tr| tr.text)
 }
 
+/// Workbench 打字預覽（計畫 2.9，Kim 2026-12-13）：只用 Apple Translation 快速模式（lowLatency；
+/// 該語言對不支援就 highFidelity），不跑裝置端模型——模型全系統一次只處理一個請求、每次約 1–2 秒，
+/// 只在停頓較久或手動時才跑（走 `translate_routed`）。
+fn preview_blocking(
+    backend: &impl AppleBackend,
+    src: &str,
+    tgt: &str,
+    text: &str,
+    attempts: &mut Vec<Attempt>,
+) -> Option<providers::Translation> {
+    let engine = Engine::AppleTranslation;
+    if base_lang(src) == base_lang(tgt) {
+        attempts.push(Attempt { engine, error: ProviderError::Unsupported, ran: false });
+        return None;
+    }
+    try_engine(engine, backend.ready(engine, src, tgt), attempts, || {
+        reference_translation(backend, src, tgt, text).map(|(tr, _)| tr)
+    })
+}
+
+/// Workbench 打字預覽入口：Apple Translation 快速模式 → MT（有 key 才有）。不跑裝置端模型。
+pub async fn translate_preview(
+    settings: &Settings,
+    provider: Provider,
+    api_key: Option<&str>,
+    client: &reqwest::Client,
+    text: &str,
+) -> Result<Routed, RouteError> {
+    let src = detect_source(text);
+    let tgt = resolve_direction(settings, &src);
+    let (s, t, x) = (src.clone(), tgt.clone(), text.to_string());
+    let (hit, attempts) = tauri::async_runtime::spawn_blocking(move || {
+        let mut attempts = Vec::new();
+        let hit = preview_blocking(&SystemApple, &s, &t, &x, &mut attempts);
+        (hit, attempts)
+    })
+    .await
+    .unwrap_or_else(|_| (None, Vec::new()));
+    if let Some(tr) = hit {
+        return Ok(Routed {
+            text: tr.text,
+            detected_source: tr.detected_source,
+            target_lang: tgt,
+            engine: Engine::AppleTranslation.display_name().into(),
+            origin: Origin::Apple,
+            source_lang: src,
+            pack_missing: false,
+        });
+    }
+    mt_or_error(provider, api_key, client, text, src, tgt, attempts).await
+}
+
 /// 依設定解析目標並翻譯。Glance 與 Workbench 共用此入口。
 /// `api_key` 為 None 表示 MT 沒設 key（只試 Apple 兩層）。
 pub async fn translate_routed(
@@ -623,7 +675,7 @@ pub async fn translate_routed(
 
     let (s, t, x) = (src.clone(), tgt.clone(), text.to_string());
     let has_mt_key = api_key.is_some();
-    let (hit, mut attempts) = tauri::async_runtime::spawn_blocking(move || {
+    let (hit, attempts) = tauri::async_runtime::spawn_blocking(move || {
         let mut attempts = Vec::new();
         let hit = apple_chain_blocking(&SystemApple, &s, &t, &x, has_mt_key, &mut attempts);
         (hit, attempts)
@@ -643,6 +695,19 @@ pub async fn translate_routed(
         });
     }
 
+    mt_or_error(provider, api_key, client, text, src, tgt, attempts).await
+}
+
+/// 最後一層 MT（有 key 才有）；都沒成功就挑一個錯誤給使用者看。
+async fn mt_or_error(
+    provider: Provider,
+    api_key: Option<&str>,
+    client: &reqwest::Client,
+    text: &str,
+    src: String,
+    tgt: String,
+    mut attempts: Vec<Attempt>,
+) -> Result<Routed, RouteError> {
     let mt = Engine::Mt(provider);
     match api_key {
         None => attempts.push(Attempt { engine: mt, error: ProviderError::MissingKey, ran: false }),
@@ -1300,5 +1365,43 @@ mod tests {
         let f = fake(OK, (Ok(()), Err(ProviderError::Timeout)));
         let e = apple_only_blocking(&f, "en", "zh-TW", SRC).unwrap_err();
         assert!(e.user_message().contains("Apple 翻譯"));
+    }
+
+    // ---- Workbench 打字預覽（計畫 2.9）----
+
+    fn preview(f: &Fake, src: &str) -> (Option<String>, Vec<Attempt>) {
+        let mut attempts = Vec::new();
+        let hit = preview_blocking(f, src, "zh-TW", SRC, &mut attempts).map(|t| t.text);
+        (hit, attempts)
+    }
+
+    #[test]
+    fn preview_uses_fast_mode_and_never_the_model() {
+        let f = with_ll(fake(OK, (Ok(()), Ok(HF))), Ok(LL));
+        assert_eq!(preview(&f, "en").0.as_deref(), Some(LL));
+        assert_eq!(f.engines(), vec![Engine::AppleTranslation], "預覽不跑模型");
+        assert_eq!(f.at_runs(), vec![Strategy::LowLatency]);
+    }
+
+    #[test]
+    fn preview_falls_back_to_high_fidelity_for_unsupported_pairs() {
+        let f = with_ll(fake(OK, (Ok(()), Ok(HF))), Err(ProviderError::Unsupported));
+        assert_eq!(preview(&f, "en").0.as_deref(), Some(HF));
+        f.ran.lock().unwrap().clear();
+        preview(&f, "en");
+        assert_eq!(f.at_runs(), vec![Strategy::HighFidelity], "語言對快取與 Glance 共用");
+    }
+
+    #[test]
+    fn preview_without_apple_translation_leaves_it_to_mt() {
+        let f = fake(OK, (Err(ProviderError::NotInstalled), Ok("x")));
+        let (hit, attempts) = preview(&f, "en");
+        assert!(hit.is_none());
+        assert!(f.ran.lock().unwrap().is_empty(), "沒有 Apple Translation 也不改跑模型");
+        assert!(matches!(attempts[0].error, ProviderError::NotInstalled));
+        // 同一種語言不是 Apple 的工作
+        let f = fake(OK, OK);
+        assert!(preview(&f, "zh").0.is_none());
+        assert!(f.ran.lock().unwrap().is_empty());
     }
 }
