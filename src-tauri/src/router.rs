@@ -443,9 +443,9 @@ fn apple_chain_blocking(
     }
     let at_ready = backend.ready(Engine::AppleTranslation, src, tgt);
     let fm_ready = backend.ready(Engine::AppleFm, src, tgt).and_then(|()| {
-        // 計畫 1.7：長文改走 Apple Translation（模型每字約 6–10 ms，同時跑約 1,000 字就可能逾時，
-        // 逾時的生成還會在背景拖慢下一次）。Apple Translation 不能用時才讓模型照跑（有逾時上限）。
-        if text.chars().count() > FM_MAX_CHARS && at_ready.is_ok() {
+        // 計畫 1.7b：長文改走 Apple Translation（上限依翻譯方向，見 `fm_max_chars`；逾時的生成
+        // 還會在背景拖慢下一次）。Apple Translation 不能用時才讓模型照跑（有 15 秒逾時上限）。
+        if text.chars().count() > fm_max_chars(src, tgt) && at_ready.is_ok() {
             Err(ProviderError::Unavailable("too_long"))
         } else {
             Ok(())
@@ -570,8 +570,20 @@ fn timed<T>(f: impl FnOnce() -> T) -> (T, u128) {
     (r, t.elapsed().as_millis())
 }
 
-/// 超過這個字數不送裝置端模型（計畫 1.7）。
-pub const FM_MAX_CHARS: usize = 800;
+/// 超過這個字數（`chars().count()`）不送裝置端模型、直接走 Apple Translation（計畫 1.7b，D14 補充定案
+/// 2026-12-13）。上限依譯文膨脹方向：M4 用電池實測最慢 ≤ 6 秒＝15 秒逾時 ÷ 2.5 倍安全係數
+/// （M1 約慢 1.8–2 倍、低電量模式約 1.25 倍）。中文翻英文每千字 14–23 秒（767 字就逾時）、
+/// 英文翻繁中每千字約 5.5 秒；其他方向未實測，取中間值。
+pub fn fm_max_chars(src: &str, tgt: &str) -> usize {
+    let cjk = |l: &str| matches!(l, "zh" | "ja" | "ko");
+    let (s, t) = (base_lang(src), base_lang(tgt));
+    match (s.as_str(), t.as_str()) {
+        // 中／日／韓 → 英文等拉丁語系：譯文膨脹最多
+        (s, t) if cjk(s) && !cjk(t) => 300,
+        ("en", "zh") => 1_000,
+        _ => 500,
+    }
+}
 
 /// 一層：可用才跑；沒成功就記一筆 Attempt。log 只記引擎、狀態代號、毫秒。
 fn try_engine(
@@ -1107,7 +1119,7 @@ mod tests {
 
     #[test]
     fn long_text_goes_to_apple_translation_only() {
-        let long = "word ".repeat(FM_MAX_CHARS / 5 + 1);
+        let long = "word ".repeat(fm_max_chars("en", "zh-TW") / 5 + 1);
         let f = fake(OK, OK);
         let (hit, attempts) = chain_text(&f, &long);
         assert_eq!(hit, Some(Engine::AppleTranslation));
@@ -1118,14 +1130,14 @@ mod tests {
 
     #[test]
     fn long_text_still_uses_model_when_apple_translation_unavailable() {
-        let long = "word ".repeat(FM_MAX_CHARS / 5 + 1);
+        let long = "word ".repeat(fm_max_chars("en", "zh-TW") / 5 + 1);
         let f = fake(OK, (Err(ProviderError::NotInstalled), Ok("x")));
         assert_eq!(chain_text(&f, &long).0, Some(Engine::AppleFm));
     }
 
     #[test]
     fn text_at_limit_still_uses_model() {
-        let at_limit = "a".repeat(FM_MAX_CHARS);
+        let at_limit = "a".repeat(fm_max_chars("en", "zh-TW"));
         let f = fake(OK, OK);
         assert_eq!(chain_text(&f, &at_limit).0, Some(Engine::AppleFm));
     }
@@ -1566,5 +1578,40 @@ mod tests {
         attempts.insert(n - 1, att(Engine::AppleFm, ProviderError::Untranslated, true));
         let e = pick_error(attempts).unwrap();
         assert_eq!(e.engine, Engine::Mt(Provider::Google));
+    }
+
+    // ---- 長文上限依翻譯方向（計畫 1.7b）----
+
+    #[test]
+    fn long_text_limits_follow_translation_direction() {
+        assert_eq!(fm_max_chars("zh", "en"), 300);
+        assert_eq!(fm_max_chars("ja", "en"), 300);
+        assert_eq!(fm_max_chars("ko", "en"), 300);
+        assert_eq!(fm_max_chars("zh", "fr"), 300, "其他拉丁語系同樣膨脹");
+        assert_eq!(fm_max_chars("en", "zh-TW"), 1_000);
+        assert_eq!(fm_max_chars("ja", "zh-TW"), 500);
+        assert_eq!(fm_max_chars("ko", "zh-TW"), 500);
+        assert_eq!(fm_max_chars("fr", "zh-TW"), 500);
+        assert_eq!(fm_max_chars("de", "en"), 500);
+    }
+
+    #[test]
+    fn exactly_at_limit_uses_ai_and_one_more_goes_to_apple_translation() {
+        for (src, tgt, unit) in [("zh", "en", "字"), ("en", "zh-TW", "a"), ("ja", "zh-TW", "あ"), ("fr", "zh-TW", "é")] {
+            let limit = fm_max_chars(src, tgt);
+            for (n, want) in [(limit, Engine::AppleFm), (limit + 1, Engine::AppleTranslation)] {
+                // 假譯文要是目標語言，否則會被「沒翻」檢查換掉
+                let out = if tgt == "en" { "This is the translated text." } else { "這是翻譯好的文字。" };
+                let f = fake((Ok(()), Ok(out)), (Ok(()), Ok(out)));
+                let mut attempts = Vec::new();
+                let text = unit.repeat(n);
+                let hit = apple_chain_blocking(&f, src, tgt, &text, false, &mut attempts).map(|h| h.engine);
+                assert_eq!(hit, Some(want), "{src}->{tgt} {n} chars");
+                if want == Engine::AppleTranslation {
+                    assert!(matches!(attempts[0].error, ProviderError::Unavailable("too_long")));
+                    assert!(!f.engines().contains(&Engine::AppleFm), "超過上限不跑模型");
+                }
+            }
+        }
     }
 }

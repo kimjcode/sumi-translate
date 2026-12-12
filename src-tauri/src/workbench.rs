@@ -466,4 +466,15 @@ mod tests {
         let s = apply_target_override(fixed, Some("en"));
         assert_eq!(s.target_lang, "ko");
     }
+
+    #[test]
+    fn reversed_direction_uses_the_new_directions_long_text_limit() {
+        // 日文原文：自動判斷翻繁中（上限 500）；反轉成英文後依新方向（上限 300）
+        let auto = crate::router::resolve_direction(&apply_target_override(pairing(), None), "ja");
+        assert_eq!(auto, "zh-TW");
+        assert_eq!(crate::router::fm_max_chars("ja", &auto), 500);
+        let flipped = crate::router::resolve_direction(&apply_target_override(pairing(), Some("en")), "ja");
+        assert_eq!(flipped, "en");
+        assert_eq!(crate::router::fm_max_chars("ja", &flipped), 300);
+    }
 }
