@@ -13,7 +13,8 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::monitor::filter;
 use crate::providers::{self, dictionary::DictLookup, ProviderError};
-use crate::settings::SettingsState;
+use crate::router::LangMode;
+use crate::settings::{Settings, SettingsState};
 use crate::windows::{glance, workbench as wb_window};
 
 pub const INPUT_EVENT: &str = "workbench://input";
@@ -172,12 +173,26 @@ pub enum WbMode {
     Full,
 }
 
+/// 「反轉方向」（計畫 2.10，D6 修訂）：配對模式下把這一次的目標固定成使用者選的那一邊。
+/// 只改這次用的設定副本、不存回全域設定；只接受配對的兩種語言之一，其餘（含固定模式）忽略。
+pub(crate) fn apply_target_override(mut settings: Settings, target: Option<&str>) -> Settings {
+    if let Some(t) = target {
+        if settings.lang_mode == LangMode::Pairing && (t == settings.my_lang || t == settings.counterpart_lang) {
+            settings.lang_mode = LangMode::Fixed;
+            settings.target_lang = t.to_string();
+        }
+    }
+    settings
+}
+
 /// 編輯原文後重翻：沿用 P0 過濾層（機密內容仍不送出）。
+/// `target_override`：Workbench「反轉方向」選定的目標（None＝自動判斷）。
 #[tauri::command]
 pub async fn workbench_translate(
     app: AppHandle,
     text: String,
     mode: WbMode,
+    target_override: Option<String>,
 ) -> WbTranslation {
     // M2：每次重翻領一個序號；await 回來後若已非最新就回 Stale，前端丟棄。
     // 比照 Glance（pipeline 的 request_seq），避免連續編輯時較早送出、較晚回的請求蓋掉新譯文。
@@ -190,8 +205,12 @@ pub async fn workbench_translate(
         filter::Classification::Empty => WbTranslation::Empty,
         filter::Classification::Secret => WbTranslation::Secret,
         // Workbench 是使用者主動編輯，URL/路徑也照翻（仍經機密過濾，紅線不變）。
-        filter::Classification::UrlOrPath => run_mt(&app, text.trim().to_string(), false, mode).await,
-        filter::Classification::Text { text, truncated } => run_mt(&app, text, truncated, mode).await,
+        filter::Classification::UrlOrPath => {
+            run_mt(&app, text.trim().to_string(), false, mode, target_override.as_deref()).await
+        }
+        filter::Classification::Text { text, truncated } => {
+            run_mt(&app, text, truncated, mode, target_override.as_deref()).await
+        }
     };
     if app.state::<WorkbenchState>().mt_seq.load(Ordering::SeqCst) != seq {
         return WbTranslation::Stale;
@@ -199,9 +218,15 @@ pub async fn workbench_translate(
     result
 }
 
-async fn run_mt(app: &AppHandle, text: String, truncated: bool, mode: WbMode) -> WbTranslation {
+async fn run_mt(
+    app: &AppHandle,
+    text: String,
+    truncated: bool,
+    mode: WbMode,
+    target_override: Option<&str>,
+) -> WbTranslation {
     let settings = app.state::<SettingsState>();
-    let snapshot = settings.snapshot();
+    let snapshot = apply_target_override(settings.snapshot(), target_override);
     let provider = snapshot.provider;
     // 沒 key 也先試 Apple 本機引擎（D14，與 Glance 一致）。
     let api_key = settings.api_key(provider);
@@ -388,4 +413,46 @@ fn build_define_prompt(word: &str, sentence: &str, target_lang: &str) -> String 
          像字典釋義一行（可含詞性縮寫，如 n./v./adj.），不要例句、不要文法說明、不要客套。\n\
          句子：{sentence}"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pairing() -> Settings {
+        let mut s = Settings::default();
+        s.lang_mode = LangMode::Pairing;
+        s.my_lang = "zh-TW".into();
+        s.counterpart_lang = "en".into();
+        s
+    }
+
+    #[test]
+    fn override_pins_this_translation_to_the_chosen_side() {
+        let s = apply_target_override(pairing(), Some("en"));
+        // 中文原文本來會翻成英文、英文原文會翻成繁中；反轉後兩者都固定翻成選定的那邊
+        assert_eq!(crate::router::resolve_direction(&s, "en"), "en");
+        assert_eq!(crate::router::resolve_direction(&s, "zh"), "en");
+        let s = apply_target_override(pairing(), Some("zh-TW"));
+        assert_eq!(crate::router::resolve_direction(&s, "zh"), "zh-TW");
+    }
+
+    #[test]
+    fn no_override_keeps_auto_detection() {
+        let s = apply_target_override(pairing(), None);
+        assert_eq!(s.lang_mode, LangMode::Pairing);
+        assert_eq!(crate::router::resolve_direction(&s, "zh"), "en");
+        assert_eq!(crate::router::resolve_direction(&s, "en"), "zh-TW");
+    }
+
+    #[test]
+    fn override_outside_the_pair_or_in_fixed_mode_is_ignored() {
+        let s = apply_target_override(pairing(), Some("ja"));
+        assert_eq!(s.lang_mode, LangMode::Pairing);
+        let mut fixed = pairing();
+        fixed.lang_mode = LangMode::Fixed;
+        fixed.target_lang = "ko".into();
+        let s = apply_target_override(fixed, Some("en"));
+        assert_eq!(s.target_lang, "ko");
+    }
 }

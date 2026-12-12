@@ -78,7 +78,7 @@
 | 2.7 | Glance「複製譯文」小圖示按鈕（Kim 定案 2026-12-13） | 輕量圖示，方便只想複製貼走的情境 | `src/glance/` | 完成（2026-12-13）：譯文下方右側複製圖示，按下後變勾勾 1.5 秒；由後端寫剪貼簿 |
 | 2.8 | 剪貼簿機密標記 | 剪貼簿帶 `org.nspasteboard.ConcealedType` 或 `TransientType`（密碼管理器）就直接跳過、不翻譯，優先於字串樣式判斷 | `monitor/` | 完成（2026-12-13）：觸發時先看剪貼簿型別，帶 ConcealedType／TransientType 就不讀內容、顯示「已略過可能的機密內容」 |
 | 2.9 | **Workbench 重翻策略**（Kim 定案 2026-12-13） | 打字預覽用 Apple Translation **快速模式**；停頓較久或手動按鈕才跑裝置端模型；**重新打字時取消或丟棄進行中的 AI 請求**，舊結果不可蓋掉新預覽 | `src/workbench/`、`workbench.rs`、`router.rs` | 完成（2026-12-13）：停打 400ms 預覽（Apple Translation 快速模式，不跑模型）；停頓 1.5 秒或按「AI 翻譯」跑完整路由；編輯版本號讓重新打字時進行中的 AI 結果作廢 |
-| 2.10 | **Workbench「反轉方向」按鈕**（Kim 拍板 2026-12-13，修訂 D6） | 配對模式下在兩種目標語言間切換（→ 繁中 ⇄ → EN），只覆寫這一次、不改全域設定；關閉重開或帶入新原文時重置回自動判斷；快取鍵對應切換後的目標語言 | `src/workbench/`、`workbench.rs` | |
+| 2.10 | **Workbench「反轉方向」按鈕**（Kim 拍板 2026-12-13，修訂 D6） | 配對模式下在兩種目標語言間切換（→ 繁中 ⇄ → EN），只覆寫這一次、不改全域設定；關閉重開或帶入新原文時重置回自動判斷；快取鍵對應切換後的目標語言 | `src/workbench/`、`workbench.rs` | 完成（2026-12-13）：配對模式工具列「⇄」按鈕，只覆寫這次；帶入新原文／重開重置；字典快取鍵用實際目標語言 |
 | 2.11 | **Glance 新按鈕不搶焦點** | 「改用 Apple 翻譯」「複製譯文」不可呼叫 `activate_app`／`activateIgnoringOtherApps`，浮窗維持 non-activating；在 App 非作用中時點第一下就要生效（D4／D9） | `src/glance/`、`windows/glance.rs` | 檢查完成（2026-12-13）：程式不需修改；待實機確認點第一下就生效 |
 | 2.12 | **CI 禁止默默降級** | `build.rs` 加環境變數開關（如 `SUMI_REQUIRE_APPLE_ENGINE=1`），`release.yml` 打包時開啟：偵測不到完整 SDK（≥ 26.4，含 FoundationModels）就直接失敗，不准發出沒有 Apple 引擎的 DMG；並檢查 release.yml 的 runner 映像檔與 Xcode 版本，確認抓得到新版 SDK（必要時指定 Xcode） | `build.rs`、`.github/workflows/release.yml` | |
 

@@ -17,6 +17,7 @@ import {
 import DictionaryCard, { DictCardState } from "./DictionaryCard";
 import { wordAtCaret, sentenceAtCaret } from "./caretText";
 import { AI_IDLE_MS, PREVIEW_DEBOUNCE_MS, shouldApply, WbMode } from "./retranslate";
+import { dictCacheKey, flipTarget } from "./direction";
 import { Origin, originLabel } from "../glance/origin";
 import "./Workbench.css";
 
@@ -38,6 +39,10 @@ export default function Workbench() {
   // 目前譯文的來源標示（計畫 2.9）；null＝從 Glance 帶入、尚未重翻。
   const [source, setSource] = useState<{ origin: Origin; engine: string; preview: boolean } | null>(null);
   const [langMode, setLangMode] = useState<LangMode>("pairing");
+  const [pair, setPair] = useState<{ my: string; counterpart: string } | null>(null);
+  // 「反轉方向」選定的目標（null＝自動判斷）。ref 給 useCallback 內讀最新值。
+  const [override, setOverride] = useState<string | null>(null);
+  const overrideRef = useRef<string | null>(null);
   const [status, setStatus] = useState<string>("");
   const [narrow, setNarrow] = useState(false);
   const [card, setCard] = useState<DictCardState | null>(null);
@@ -59,6 +64,8 @@ export default function Workbench() {
     setTranslated(input.translated);
     setTargetLang(input.target_lang);
     setSource(null);
+    setOverride(null); // 帶入新原文／重開 → 回到自動判斷（D6 修訂）
+    overrideRef.current = null;
     rev.current += 1; // 作廢上一次內容的重翻
     clearTimeout(previewTimer.current);
     clearTimeout(aiTimer.current);
@@ -86,6 +93,7 @@ export default function Workbench() {
     });
     api.getSettings().then((s) => {
       setLangMode(s.lang_mode);
+      setPair({ my: s.my_lang, counterpart: s.counterpart_lang });
     });
     const unInput = listen<WorkbenchInput>(WORKBENCH_INPUT_EVENT, (e) => applyInput(e.payload));
     return () => {
@@ -160,7 +168,7 @@ export default function Workbench() {
     (text: string, mode: WbMode) => {
       const myRev = rev.current;
       if (mode === "full") setStatus("AI 翻譯中…");
-      api.workbenchTranslate(text, mode).then((res: WbTranslation) => {
+      api.workbenchTranslate(text, mode, overrideRef.current).then((res: WbTranslation) => {
         if (!shouldApply(mode, myRev, rev.current, fullShownRev.current)) return;
         if (mode === "full") fullShownRev.current = myRev;
         switch (res.kind) {
@@ -216,6 +224,19 @@ export default function Workbench() {
       });
   };
 
+  // 反轉方向（計畫 2.10）：只覆寫這一次；版本號 +1 讓進行中的舊方向結果作廢，再依新方向重翻。
+  const onFlipDirection = () => {
+    if (!pair) return;
+    const next = flipTarget(targetLang, pair.my, pair.counterpart);
+    overrideRef.current = next;
+    setOverride(next);
+    setTargetLang(next);
+    setCard(null); // 字典卡是舊方向的
+    setStatus("");
+    if (original.trim()) scheduleRetranslate(original, 0);
+    else rev.current += 1;
+  };
+
   // 手動「AI 翻譯」：不等停頓，直接跑完整路由。
   const onAiNow = () => {
     if (!original.trim()) return;
@@ -236,7 +257,7 @@ export default function Workbench() {
     const sentence = sentenceAtCaret(ta.value, ta.selectionStart);
 
     api.dictionaryLookup(word).then(({ entry, lemma }) => {
-      const key = `${lemma}|${targetLang}`; // 鍵 = 還原後原形 + 語言方向
+      const key = dictCacheKey(lemma, targetLang); // 鍵 = 還原後原形 + 實際目標語言（反轉後跟著換）
       activeKey.current = key;
       const hit = cache.current.get(key);
 
@@ -346,9 +367,23 @@ export default function Workbench() {
         <div className="wb-tools">
           {langMode === "pairing" ? (
             // 配對模式：方向由路由自動決定，顯示解析後的目標（唯讀）。
-            <span className="wb-target" title="語言配對模式：方向自動決定">
-              → {langShortLabel(targetLang)}
-            </span>
+            <>
+              <span
+                className="wb-target"
+                title={override ? "已手動反轉方向（只限這次）" : "語言配對模式：方向自動決定"}
+              >
+                → {langShortLabel(targetLang)}
+              </span>
+              <button
+                className="wb-copy"
+                onClick={onFlipDirection}
+                disabled={!pair}
+                aria-pressed={override !== null}
+                title="反轉翻譯方向（只限這次，關閉或帶入新原文後回到自動判斷）"
+              >
+                ⇄
+              </button>
+            </>
           ) : (
             <select
               value={targetLang}

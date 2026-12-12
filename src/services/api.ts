@@ -110,8 +110,8 @@ export const api = {
     invoke<void>("open_workbench", { original, translated, targetLang }),
   getWorkbenchInput: () => invoke<WorkbenchInput | null>("get_workbench_input"),
   closeWorkbench: () => invoke<void>("close_workbench"),
-  workbenchTranslate: (text: string, mode: WbMode) =>
-    invoke<WbTranslation>("workbench_translate", { text, mode }),
+  workbenchTranslate: (text: string, mode: WbMode, targetOverride: string | null) =>
+    invoke<WbTranslation>("workbench_translate", { text, mode, targetOverride }),
   dictionaryLookup: (word: string) => invoke<DictLookup>("dictionary_lookup", { word }),
   geminiDefine: (word: string, sentence: string, targetLang: string) =>
     invoke<number>("gemini_define", { word, sentence, targetLang }),
