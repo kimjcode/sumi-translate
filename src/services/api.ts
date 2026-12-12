@@ -1,5 +1,6 @@
 // 呼叫後端的前端封裝。前端絕不直接打第三方 API（架構紅線）。
 import { invoke } from "@tauri-apps/api/core";
+import type { Origin } from "../glance/origin";
 
 export type Provider = "google" | "deepl";
 
@@ -74,6 +75,9 @@ export type GlanceState =
       truncated: boolean;
       target_lang: string;
       provider: string;
+      origin: Origin;
+      source_lang: string;
+      pack_missing: boolean;
     }
   | { kind: "secret" }
   | { kind: "error"; message: string };

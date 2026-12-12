@@ -23,6 +23,20 @@ impl Default for LangMode {
     }
 }
 
+/// 譯文來源（計畫 2.3／2.5：UI 分開標示「AI 譯文」與「Apple 翻譯」）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    /// 裝置端模型，已和 Apple Translation 參照比對通過。
+    Ai,
+    /// 裝置端模型，沒有參照可比對（連 MT key 也沒有才會用）。
+    AiUnverified,
+    /// Apple Translation。
+    Apple,
+    /// Google／DeepL。
+    Mt,
+}
+
 /// 路由後的結果：含實際翻成的目標語言（給 UI 顯示用）。
 #[derive(Clone)]
 pub struct Routed {
@@ -31,6 +45,11 @@ pub struct Routed {
     pub target_lang: String,
     /// 實際翻譯的引擎名稱（給 UI 顯示）。
     pub engine: String,
+    pub origin: Origin,
+    /// 本機判斷的來源語言（「改用 Apple 翻譯」用同一組方向重翻）。
+    pub source_lang: String,
+    /// AI 譯文沒經比對的原因是缺語言包（提示「下載語言包可啟用比對防線」）。
+    pub pack_missing: bool,
 }
 
 /// 取語言碼的「基底語言」：去掉地區、轉小寫。`zh-TW`→`zh`、`EN-US`→`en`、`ZH`→`zh`。
@@ -383,14 +402,18 @@ fn reference_translation(
 /// 提示注入防線（計畫 1.5，3b）：兩層都可用時**同時翻**——裝置端模型＋Apple Translation lowLatency 當參照。
 /// 模型譯文經 `fm_guard::reject_reason` 比對不像翻譯、或模型失敗時，改顯示 highFidelity 譯文
 /// （參照本來就是 highFidelity 就直接用，否則再跑一次；highFidelity 也失敗才用 lowLatency 譯文）。
-/// 參照兩種策略都拿不到時，只做不需參照的檢查（沒翻、數字被改）。
+///
+/// AI 要有參照才算數（計畫 2.5，Kim 2026-12-13）：沒有參照（Apple Translation 不可用，或這次兩種策略
+/// 都失敗）時，有 MT key 就不用 AI 譯文、交給 MT；連 key 都沒有，才只做不需參照的檢查（沒翻、
+/// 數字被改）後標成「AI 譯文（未經比對）」。
 fn apple_chain_blocking(
     backend: &(impl AppleBackend + Sync),
     src: &str,
     tgt: &str,
     text: &str,
+    has_mt_key: bool,
     attempts: &mut Vec<Attempt>,
-) -> Option<(Engine, providers::Translation)> {
+) -> Option<Hit> {
     // 同一種語言（例如固定目標＝繁中、原文也是中文）不是 Apple 引擎的工作，交給 MT。
     if base_lang(src) == base_lang(tgt) {
         for engine in [Engine::AppleFm, Engine::AppleTranslation] {
@@ -413,7 +436,14 @@ fn apple_chain_blocking(
         return try_engine(Engine::AppleTranslation, at_ready, attempts, || {
             backend.run_at(Strategy::HighFidelity, src, tgt, text)
         })
-        .map(|tr| (Engine::AppleTranslation, tr));
+        .map(Hit::apple);
+    }
+    let pack_missing = matches!(at_ready, Err(ProviderError::NotInstalled));
+    if at_ready.is_err() && has_mt_key {
+        // 沒有參照可比對，AI 譯文不算數：直接交給 MT，模型不用跑。
+        attempts.push(skipped(Engine::AppleFm, ProviderError::Unavailable("no_reference")));
+        attempts.push(skipped(Engine::AppleTranslation, at_ready.unwrap_err()));
+        return None;
     }
 
     let at_ok = at_ready.is_ok();
@@ -436,6 +466,15 @@ fn apple_chain_blocking(
 
     match fm_result {
         Ok(tr) => match providers::fm_guard::reject_reason(text, &tr.text, ref_text, &base_lang(tgt)) {
+            None if ref_text.is_none() && has_mt_key => {
+                // 參照這次沒拿到（兩種策略都失敗）：有 MT 就不用沒比對過的 AI 譯文。
+                log::warn!("engine apple-fm ok in {fm_ms}ms but no reference; using MT");
+                attempts.push(Attempt {
+                    engine: Engine::AppleFm,
+                    error: ProviderError::Unavailable("no_reference"),
+                    ran: true,
+                });
+            }
             None => {
                 log::info!(
                     "engine apple-fm ok in {fm_ms}ms (reference {}, {ref_ms}ms)",
@@ -445,7 +484,8 @@ fn apple_chain_blocking(
                         None => "none".into(),
                     }
                 );
-                return Some((Engine::AppleFm, tr));
+                let origin = if ref_text.is_some() { Origin::Ai } else { Origin::AiUnverified };
+                return Some(Hit { engine: Engine::AppleFm, tr, origin, pack_missing: pack_missing && ref_text.is_none() });
             }
             Some(why) => {
                 // 紅線：只記理由代號，不記內容。
@@ -470,17 +510,32 @@ fn apple_chain_blocking(
         Err(e) => (None, Err(e)),
     };
     match (hf, fallback_ll) {
-        (Ok(tr), _) => Some((Engine::AppleTranslation, tr)),
+        (Ok(tr), _) => Some(Hit::apple(tr)),
         // highFidelity 這次失敗：lowLatency 譯文也是 Apple Translation 的正常翻譯，比退到 MT 好。
         (Err(error), Some(ll)) => {
             log::warn!("apple-translation highFidelity failed: {}; showing lowLatency", error.log_code());
-            Some((Engine::AppleTranslation, ll))
+            Some(Hit::apple(ll))
         }
         (Err(error), None) => {
             log::warn!("engine apple-translation failed: {} ({ref_ms}ms)", error.log_code());
             attempts.push(Attempt { engine: Engine::AppleTranslation, error, ran: true });
             None
         }
+    }
+}
+
+/// Apple 兩層的結果。
+#[derive(Debug)]
+struct Hit {
+    engine: Engine,
+    tr: providers::Translation,
+    origin: Origin,
+    pack_missing: bool,
+}
+
+impl Hit {
+    fn apple(tr: providers::Translation) -> Self {
+        Hit { engine: Engine::AppleTranslation, tr, origin: Origin::Apple, pack_missing: false }
     }
 }
 
@@ -541,20 +596,24 @@ pub async fn translate_routed(
     let tgt = resolve_direction(settings, &src);
 
     let (s, t, x) = (src.clone(), tgt.clone(), text.to_string());
+    let has_mt_key = api_key.is_some();
     let (hit, mut attempts) = tauri::async_runtime::spawn_blocking(move || {
         let mut attempts = Vec::new();
-        let hit = apple_chain_blocking(&SystemApple, &s, &t, &x, &mut attempts);
+        let hit = apple_chain_blocking(&SystemApple, &s, &t, &x, has_mt_key, &mut attempts);
         (hit, attempts)
     })
     .await
     .unwrap_or_else(|_| (None, Vec::new()));
 
-    if let Some((engine, tr)) = hit {
+    if let Some(hit) = hit {
         return Ok(Routed {
-            text: tr.text,
-            detected_source: tr.detected_source,
+            text: hit.tr.text,
+            detected_source: hit.tr.detected_source,
             target_lang: tgt,
-            engine: engine.display_name().into(),
+            engine: hit.engine.display_name().into(),
+            origin: hit.origin,
+            source_lang: src,
+            pack_missing: hit.pack_missing,
         });
     }
 
@@ -566,9 +625,12 @@ pub async fn translate_routed(
                 return Ok(Routed {
                     text: tr.text,
                     // provider 有偵測就用它的（較準），否則用本機判斷。
-                    detected_source: tr.detected_source.or(Some(src)),
+                    detected_source: tr.detected_source.or(Some(src.clone())),
                     target_lang: tgt,
                     engine: mt.display_name().into(),
+                    origin: Origin::Mt,
+                    source_lang: src,
+                    pack_missing: false,
                 })
             }
             Err(error) => attempts.push(Attempt { engine: mt, error, ran: true }),
@@ -800,7 +862,7 @@ mod tests {
 
     fn chain(f: &Fake) -> (Option<Engine>, Vec<Attempt>) {
         let mut attempts = Vec::new();
-        let hit = apple_chain_blocking(f, "en", "zh-TW", "hello", &mut attempts).map(|(e, _)| e);
+        let hit = apple_chain_blocking(f, "en", "zh-TW", "hello", false, &mut attempts).map(|h| h.engine);
         (hit, attempts)
     }
 
@@ -819,7 +881,7 @@ mod tests {
 
     fn chain_text(f: &Fake, src_text: &str) -> (Option<Engine>, Vec<Attempt>) {
         let mut attempts = Vec::new();
-        let hit = apple_chain_blocking(f, "en", "zh-TW", src_text, &mut attempts).map(|(e, _)| e);
+        let hit = apple_chain_blocking(f, "en", "zh-TW", src_text, false, &mut attempts).map(|h| h.engine);
         (hit, attempts)
     }
 
@@ -928,7 +990,7 @@ mod tests {
     fn same_language_skips_apple_entirely() {
         let f = fake(OK, OK);
         let mut attempts = Vec::new();
-        assert!(apple_chain_blocking(&f, "zh", "zh-TW", "你好", &mut attempts).is_none());
+        assert!(apple_chain_blocking(&f, "zh", "zh-TW", "你好", false, &mut attempts).is_none());
         assert!(f.ran.lock().unwrap().is_empty());
         assert_eq!(attempts.len(), 2);
     }
@@ -1034,7 +1096,7 @@ mod tests {
 
     fn run_chain(f: &Fake) -> (Option<(Engine, String)>, Vec<Attempt>) {
         let mut attempts = Vec::new();
-        let hit = apple_chain_blocking(f, "en", "zh-TW", SRC, &mut attempts).map(|(e, t)| (e, t.text));
+        let hit = apple_chain_blocking(f, "en", "zh-TW", SRC, false, &mut attempts).map(|h| (h.engine, h.tr.text));
         (hit, attempts)
     }
 
@@ -1099,7 +1161,7 @@ mod tests {
         // 數字被改仍會擋下；Apple Translation 也拿不到 → 退到 MT
         let f = with_ll(fake((Ok(()), Ok("下午9點見。")), (Ok(()), Err(ProviderError::Timeout))), Err(ProviderError::Unsupported));
         let mut attempts = Vec::new();
-        assert!(apple_chain_blocking(&f, "en", "zh-TW", "Meet at 3pm.", &mut attempts).is_none());
+        assert!(apple_chain_blocking(&f, "en", "zh-TW", "Meet at 3pm.", false, &mut attempts).is_none());
         assert_eq!(attempts.len(), 2);
     }
 
@@ -1114,5 +1176,81 @@ mod tests {
         );
         let ai_ok = "甲乙丙丁戊己庚辛壬癸子丑寅卯辰";
         assert_ne!(providers::fm_guard::reject_reason("x", ai_ok, Some(reference), "zh"), Some("too_short_vs_apple"));
+    }
+
+    // ---- AI 要有參照才當第 1 層（計畫 2.5）----
+
+    fn hit_with_key(f: &Fake, text: &str, has_key: bool) -> (Option<Hit>, Vec<Attempt>) {
+        let mut attempts = Vec::new();
+        let hit = apple_chain_blocking(f, "en", "zh-TW", text, has_key, &mut attempts);
+        (hit, attempts)
+    }
+
+    #[test]
+    fn ai_with_reference_is_marked_verified() {
+        let good = "市議會週二開會討論新的自行車道。幾位居民發言支持這項計畫。";
+        for has_key in [false, true] {
+            let f = fake((Ok(()), Ok(good)), (Ok(()), Ok(APPLE)));
+            let hit = hit_with_key(&f, SRC, has_key).0.unwrap();
+            assert_eq!((hit.engine, hit.origin, hit.pack_missing), (Engine::AppleFm, Origin::Ai, false));
+        }
+    }
+
+    #[test]
+    fn apple_translation_result_is_marked_apple() {
+        let f = fake((Ok(()), Ok(HIJACK)), (Ok(()), Ok(APPLE)));
+        assert_eq!(hit_with_key(&f, SRC, true).0.unwrap().origin, Origin::Apple);
+    }
+
+    #[test]
+    fn no_reference_with_mt_key_skips_model_and_goes_to_mt() {
+        // 26.4+ 缺語言包（或 26.0–26.3）：有 key → 模型不用跑，交給 MT
+        let f = fake(OK, (Err(ProviderError::NotInstalled), Ok("x")));
+        let (hit, attempts) = hit_with_key(&f, "Meet at 3pm.", true);
+        assert!(hit.is_none());
+        assert!(f.ran.lock().unwrap().is_empty(), "沒有參照時模型不用跑");
+        assert!(matches!(attempts[0].error, ProviderError::Unavailable("no_reference")) && !attempts[0].ran);
+        assert!(matches!(attempts[1].error, ProviderError::NotInstalled));
+        // MT 也失敗時，最後顯示的是 MT 的錯誤，不是「沒有參照」
+        let mut all = attempts;
+        all.push(Attempt { engine: Engine::Mt(Provider::Google), error: ProviderError::Timeout, ran: true });
+        assert_eq!(pick_error(all).unwrap().engine, Engine::Mt(Provider::Google));
+    }
+
+    #[test]
+    fn no_reference_and_no_key_uses_unverified_ai() {
+        // 缺語言包 → 標「未經比對」並提示下載語言包
+        let f = fake((Ok(()), Ok("下午3點見。")), (Err(ProviderError::NotInstalled), Ok("x")));
+        let hit = hit_with_key(&f, "Meet at 3pm.", false).0.unwrap();
+        assert_eq!((hit.engine, hit.origin, hit.pack_missing), (Engine::AppleFm, Origin::AiUnverified, true));
+        // 系統太舊（26.0–26.3，Apple Translation 不支援）→ 未經比對，但不提示語言包
+        let f = fake((Ok(()), Ok("下午3點見。")), (Err(ProviderError::Unsupported), Ok("x")));
+        let hit = hit_with_key(&f, "Meet at 3pm.", false).0.unwrap();
+        assert_eq!((hit.origin, hit.pack_missing), (Origin::AiUnverified, false));
+    }
+
+    #[test]
+    fn unverified_ai_still_gets_basic_checks() {
+        let f = fake((Ok(()), Ok("下午9點見。")), (Err(ProviderError::NotInstalled), Ok("x")));
+        assert!(hit_with_key(&f, "Meet at 3pm.", false).0.is_none());
+    }
+
+    #[test]
+    fn reference_failing_at_runtime_prefers_mt_when_key_exists() {
+        // Apple Translation 顯示可用，但這次兩種策略都失敗 → 沒有參照
+        let mk = || with_ll(fake((Ok(()), Ok(HIJACK)), (Ok(()), Err(ProviderError::Timeout))), Err(ProviderError::Unsupported));
+        let (hit, attempts) = hit_with_key(&mk(), SRC, true);
+        assert!(hit.is_none());
+        assert!(matches!(attempts[0].error, ProviderError::Unavailable("no_reference")) && attempts[0].ran);
+        // 沒有 key：AI 譯文照顯示，但標「未經比對」（不是缺語言包，不提示下載）
+        let hit = hit_with_key(&mk(), SRC, false).0.unwrap();
+        assert_eq!((hit.origin, hit.pack_missing), (Origin::AiUnverified, false));
+    }
+
+    #[test]
+    fn model_unavailable_is_unaffected_by_key() {
+        // 模型不可用時本來就只剩 Apple Translation，與有沒有 key 無關
+        let f = fake((Err(ProviderError::Unavailable("apple_intelligence_off")), Ok("x")), (Ok(()), Ok(APPLE)));
+        assert_eq!(hit_with_key(&f, SRC, true).0.unwrap().origin, Origin::Apple);
     }
 }

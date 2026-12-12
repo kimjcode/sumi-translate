@@ -268,7 +268,8 @@ pub fn numbers_changed(source: &str, fm: &str, reference: Option<&str>) -> bool 
 }
 
 /// 不看參照：原文數字都要出現在譯文裡。
-pub fn numbers_kept(source: &str, output: &str) -> bool {
+#[cfg(test)]
+fn numbers_kept(source: &str, output: &str) -> bool {
     !numbers_changed(source, output, None)
 }
 

@@ -47,6 +47,13 @@
   color: var(--ink-3);
 }
 
+.glance-hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--ink-3);
+  line-height: 1.5;
+}
+
 .expand-button {
   font-size: 12px;
   color: var(--ink-2);

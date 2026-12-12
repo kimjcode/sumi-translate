@@ -8,6 +8,7 @@ import {
   GLANCE_WILL_HIDE_EVENT,
   langShortLabel,
 } from "../services/api";
+import { originLabel, packHint } from "./origin";
 import "./GlanceCard.css";
 
 const CARD_WIDTH = 340;
@@ -103,7 +104,12 @@ function GlanceContent({
   return (
     <>
       <header className="glance-header">
-        <span className="lang-label">{langLabel}</span>
+        <span className="lang-label">
+          {langLabel}
+          {state.kind === "result" && (
+            <span className="origin-label"> · {originLabel(state.origin, state.provider)}</span>
+          )}
+        </span>
         <button
           className="expand-button"
           onClick={onExpand}
@@ -126,6 +132,9 @@ function GlanceContent({
         <p className="glance-translated" lang={state.target_lang}>
           {state.translated}
         </p>
+      )}
+      {state.kind === "result" && packHint(state.origin, state.pack_missing) && (
+        <p className="glance-hint">{packHint(state.origin, state.pack_missing)}</p>
       )}
       <footer className="glance-footer">esc 關閉 · ⌘↩ 展開</footer>
     </>

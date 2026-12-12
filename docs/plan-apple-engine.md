@@ -67,17 +67,17 @@
 
 ## 二、介面與引導（第二階段）
 
-| # | 任務 | 說明 | 主要檔案 |
-|---|---|---|---|
-| 2.1 | 設定頁 | 「翻譯引擎：自動（推薦）／Apple AI 模型／Apple 翻譯／Google／DeepL」；顯示目前實際使用的引擎、Apple Intelligence 狀態與語言包狀態，未就緒時引導開啟或下載 | `SettingsView.tsx`、`settings.rs` |
-| 2.2 | 新使用者引導 | 權限 → 偵測可用引擎 → 必要時下載語言包 → 當場試翻一次；key 改成「想要更好品質」的升級選項 | 引導頁 |
-| 2.3 | Glance | 維持譯完後整段一次顯示（Kim 偏好，2026-12-11）；**分開標示「AI 譯文」與「Apple 翻譯」**（現在都標 Apple），並提供「改用 Apple 翻譯」按鈕，作為注入防線的最後一道人為檢查 | `src/glance/` |
-| 2.4 | 語言包下載 | Glance 遇到 NotInstalled **不跳任何 UI**，只顯示訊息並退回；下載只在引導頁和設定頁，做法是自己的 NSPanel 掛 `.translationTask` 呼叫 `prepareTranslation()` | `swift/`、`SettingsView.tsx` |
-| 2.5 | **AI 要有參照才當第 1 層**（Kim 定案 2026-12-13） | 裝置端模型只在 Apple Translation 也能翻（當比對參照）時才用；沒有參照（26.0–26.3，或 26.4+ 缺語言包）改走 MT；連 key 也沒有才用裝置端模型，標示「AI 譯文（未經比對）」，並**隱藏或停用**「改用 Apple 翻譯」；若是缺語言包，提示「下載語言包可啟用比對防線」 | `router.rs`、`src/glance/` |
-| 2.6 | **2.3 的「改用 Apple 翻譯」按鈕升為發布前必做** | 規則擋不住「只改一個詞」「多加一句」的竄改（研究 A05、B24），按鈕是最後一道防線 | `src/glance/` |
-| 2.7 | Glance「複製譯文」小圖示按鈕（Kim 定案 2026-12-13） | 輕量圖示，方便只想複製貼走的情境 | `src/glance/` |
-| 2.8 | 剪貼簿機密標記 | 剪貼簿帶 `org.nspasteboard.ConcealedType` 或 `TransientType`（密碼管理器）就直接跳過、不翻譯，優先於字串樣式判斷 | `monitor/` |
-| 2.9 | **Workbench 重翻策略**（Kim 定案 2026-12-13） | 打字預覽用 Apple Translation **快速模式**；停頓較久或手動按鈕才跑裝置端模型；**重新打字時取消或丟棄進行中的 AI 請求**，舊結果不可蓋掉新預覽 | `src/workbench/`、`workbench.rs`、`router.rs` |
+| # | 任務 | 說明 | 主要檔案 | 狀態 |
+|---|---|---|---|---|
+| 2.1 | 設定頁 | 「翻譯引擎：自動（推薦）／Apple AI 模型／Apple 翻譯／Google／DeepL」；顯示目前實際使用的引擎、Apple Intelligence 狀態與語言包狀態，未就緒時引導開啟或下載 | `SettingsView.tsx`、`settings.rs` | |
+| 2.2 | 新使用者引導 | 權限 → 偵測可用引擎 → 必要時下載語言包 → 當場試翻一次；key 改成「想要更好品質」的升級選項 | 引導頁 | |
+| 2.3 | Glance | 維持譯完後整段一次顯示（Kim 偏好，2026-12-11）；**分開標示「AI 譯文」與「Apple 翻譯」**（現在都標 Apple），並提供「改用 Apple 翻譯」按鈕，作為注入防線的最後一道人為檢查 | `src/glance/` | |
+| 2.4 | 語言包下載 | Glance 遇到 NotInstalled **不跳任何 UI**，只顯示訊息並退回；下載只在引導頁和設定頁，做法是自己的 NSPanel 掛 `.translationTask` 呼叫 `prepareTranslation()` | `swift/`、`SettingsView.tsx` | |
+| 2.5 | **AI 要有參照才當第 1 層**（Kim 定案 2026-12-13） | 裝置端模型只在 Apple Translation 也能翻（當比對參照）時才用；沒有參照（26.0–26.3，或 26.4+ 缺語言包）改走 MT；連 key 也沒有才用裝置端模型，標示「AI 譯文（未經比對）」，並**隱藏或停用**「改用 Apple 翻譯」；若是缺語言包，提示「下載語言包可啟用比對防線」 | `router.rs`、`src/glance/` | 完成（2026-12-13）：AI 譯文只在有 Apple Translation 參照時當第 1 層；沒參照有 key 走 MT（模型不跑），沒 key 才用並標「AI 譯文（未經比對）」，缺語言包時提示下載；這次參照執行失敗也同樣處理。Glance 標頭一併分開標示 AI 譯文／Apple 翻譯／MT |
+| 2.6 | **2.3 的「改用 Apple 翻譯」按鈕升為發布前必做** | 規則擋不住「只改一個詞」「多加一句」的竄改（研究 A05、B24），按鈕是最後一道防線 | `src/glance/` | |
+| 2.7 | Glance「複製譯文」小圖示按鈕（Kim 定案 2026-12-13） | 輕量圖示，方便只想複製貼走的情境 | `src/glance/` | |
+| 2.8 | 剪貼簿機密標記 | 剪貼簿帶 `org.nspasteboard.ConcealedType` 或 `TransientType`（密碼管理器）就直接跳過、不翻譯，優先於字串樣式判斷 | `monitor/` | |
+| 2.9 | **Workbench 重翻策略**（Kim 定案 2026-12-13） | 打字預覽用 Apple Translation **快速模式**；停頓較久或手動按鈕才跑裝置端模型；**重新打字時取消或丟棄進行中的 AI 請求**，舊結果不可蓋掉新預覽 | `src/workbench/`、`workbench.rs`、`router.rs` | |
 
 ---
 

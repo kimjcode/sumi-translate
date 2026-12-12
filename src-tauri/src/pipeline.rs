@@ -35,6 +35,11 @@ pub enum GlanceMsg {
         truncated: bool,
         target_lang: String,
         provider: String,
+        /// 譯文來源（計畫 2.3／2.5）：ai／ai_unverified／apple／mt。
+        origin: router::Origin,
+        /// 本機判斷的來源語言（「改用 Apple 翻譯」重翻用）。
+        source_lang: String,
+        pack_missing: bool,
     },
     Secret,
     Error {
@@ -160,6 +165,9 @@ fn translate_and_show(app: &AppHandle, text: String, truncated: bool) {
                 truncated,
                 target_lang: hit.target_lang,
                 provider: hit.engine,
+                origin: hit.origin,
+                source_lang: hit.source_lang,
+                pack_missing: hit.pack_missing,
             },
         );
         return;
@@ -219,6 +227,9 @@ fn translate_and_show(app: &AppHandle, text: String, truncated: bool) {
                         truncated,
                         target_lang: routed.target_lang,
                         provider: routed.engine,
+                        origin: routed.origin,
+                        source_lang: routed.source_lang,
+                        pack_missing: routed.pack_missing,
                     },
                 );
                 glance::touch_idle(&app2);
@@ -307,6 +318,9 @@ mod tests {
             detected_source: None,
             target_lang: "zh-TW".into(),
             engine: "Google".into(),
+            origin: router::Origin::Mt,
+            source_lang: "en".into(),
+            pack_missing: false,
         }
     }
 
