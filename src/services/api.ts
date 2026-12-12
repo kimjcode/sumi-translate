@@ -99,6 +99,8 @@ export const api = {
   llmKeySet: () => invoke<boolean>("llm_key_set"),
   clearLlmKey: () => invoke<void>("clear_llm_key"),
   hideGlance: () => invoke<void>("hide_glance"),
+  glanceUseApple: (original: string, sourceLang: string, targetLang: string) =>
+    invoke<string>("glance_use_apple", { original, sourceLang, targetLang }),
   // Workbench
   openWorkbench: (original: string, translated: string, targetLang: string) =>
     invoke<void>("open_workbench", { original, translated, targetLang }),

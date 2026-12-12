@@ -583,6 +583,32 @@ fn try_engine(
     }
 }
 
+/// 「改用 Apple 翻譯」（計畫 2.3／2.6）：AI 譯文顯示時，使用者可要求改看 Apple Translation 的譯文，
+/// 作為注入防線最後一道人為檢查。用同一組方向（不重新判斷），highFidelity。
+fn apple_only_blocking(
+    backend: &impl AppleBackend,
+    src: &str,
+    tgt: &str,
+    text: &str,
+) -> Result<providers::Translation, RouteError> {
+    let engine = Engine::AppleTranslation;
+    let mut attempts = Vec::new();
+    try_engine(engine, backend.ready(engine, src, tgt), &mut attempts, || {
+        backend.run_at(Strategy::HighFidelity, src, tgt, text)
+    })
+    .ok_or_else(|| pick_error(attempts).expect("failed attempt recorded"))
+}
+
+pub async fn apple_translation_only(src: &str, tgt: &str, text: &str) -> Result<String, RouteError> {
+    let (s, t, x) = (src.to_string(), tgt.to_string(), text.to_string());
+    tauri::async_runtime::spawn_blocking(move || apple_only_blocking(&SystemApple, &s, &t, &x))
+        .await
+        .unwrap_or_else(|_| {
+            Err(RouteError { engine: Engine::AppleTranslation, error: ProviderError::Unavailable("join") })
+        })
+        .map(|tr| tr.text)
+}
+
 /// 依設定解析目標並翻譯。Glance 與 Workbench 共用此入口。
 /// `api_key` 為 None 表示 MT 沒設 key（只試 Apple 兩層）。
 pub async fn translate_routed(
@@ -1252,5 +1278,27 @@ mod tests {
         // 模型不可用時本來就只剩 Apple Translation，與有沒有 key 無關
         let f = fake((Err(ProviderError::Unavailable("apple_intelligence_off")), Ok("x")), (Ok(()), Ok(APPLE)));
         assert_eq!(hit_with_key(&f, SRC, true).0.unwrap().origin, Origin::Apple);
+    }
+
+    // ---- 「改用 Apple 翻譯」（計畫 2.3／2.6）----
+
+    #[test]
+    fn use_apple_runs_high_fidelity_only() {
+        let f = fake((Ok(()), Ok(HIJACK)), (Ok(()), Ok(HF)));
+        let tr = apple_only_blocking(&f, "en", "zh-TW", SRC).unwrap();
+        assert_eq!(tr.text, HF);
+        assert_eq!(f.engines(), vec![Engine::AppleTranslation], "不再跑模型");
+        assert_eq!(f.at_runs(), vec![Strategy::HighFidelity]);
+    }
+
+    #[test]
+    fn use_apple_reports_why_it_failed() {
+        let f = fake(OK, (Err(ProviderError::NotInstalled), Ok("x")));
+        let e = apple_only_blocking(&f, "en", "zh-TW", SRC).unwrap_err();
+        assert!(matches!(e.error, ProviderError::NotInstalled));
+        assert!(f.ran.lock().unwrap().is_empty());
+        let f = fake(OK, (Ok(()), Err(ProviderError::Timeout)));
+        let e = apple_only_blocking(&f, "en", "zh-TW", SRC).unwrap_err();
+        assert!(e.user_message().contains("Apple 翻譯"));
     }
 }

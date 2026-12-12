@@ -21,3 +21,8 @@ export function packHint(origin: Origin, packMissing: boolean): string | null {
     ? "下載語言包可啟用比對防線：系統設定 › 一般 › 語言與地區 › 翻譯語言"
     : null;
 }
+
+/** 「改用 Apple 翻譯」只在比對過的 AI 譯文顯示（計畫 2.6）；未經比對的 AI 譯文沒有 Apple 譯文可切，隱藏。 */
+export function canUseApple(origin: Origin): boolean {
+  return origin === "ai";
+}

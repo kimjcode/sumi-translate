@@ -245,6 +245,36 @@ fn translate_and_show(app: &AppHandle, text: String, truncated: bool) {
     });
 }
 
+/// Glance「改用 Apple 翻譯」（計畫 2.3／2.6）：用同一組方向以 Apple Translation 重翻，並更新 ⌘↩ 展開的內容。
+/// 原文是 Glance 剛顯示的那段（已通過機密過濾）。紅線：只 log 字數。
+#[tauri::command]
+pub async fn glance_use_apple(
+    app: AppHandle,
+    original: String,
+    source_lang: String,
+    target_lang: String,
+) -> Result<String, String> {
+    let started = Instant::now();
+    match router::apple_translation_only(&source_lang, &target_lang, &original).await {
+        Ok(translated) => {
+            log::info!(
+                "glance switched to apple-translation: {} chars in {}ms",
+                original.chars().count(),
+                started.elapsed().as_millis()
+            );
+            if glance::is_visible(&app) {
+                glance::set_expandable(&app, original, translated.clone(), target_lang);
+                glance::touch_idle(&app);
+            }
+            Ok(translated)
+        }
+        Err(e) => {
+            log::warn!("glance switch to apple-translation failed: {}", e.error.log_code());
+            Err(e.user_message())
+        }
+    }
+}
+
 async fn run_translation(
     settings: &Settings,
     provider: Provider,

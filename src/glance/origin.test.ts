@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { originLabel, packHint } from "./origin";
+import { canUseApple, originLabel, packHint } from "./origin";
 
 describe("originLabel", () => {
   it("分開標示 AI 譯文與 Apple 翻譯", () => {
@@ -20,5 +20,14 @@ describe("packHint", () => {
     expect(packHint("ai_unverified", false)).toBeNull();
     expect(packHint("ai", true)).toBeNull();
     expect(packHint("apple", false)).toBeNull();
+  });
+});
+
+describe("canUseApple", () => {
+  it("只有比對過的 AI 譯文提供「改用 Apple 翻譯」", () => {
+    expect(canUseApple("ai")).toBe(true);
+    expect(canUseApple("ai_unverified")).toBe(false);
+    expect(canUseApple("apple")).toBe(false);
+    expect(canUseApple("mt")).toBe(false);
   });
 });

@@ -8,7 +8,7 @@ import {
   GLANCE_WILL_HIDE_EVENT,
   langShortLabel,
 } from "../services/api";
-import { originLabel, packHint } from "./origin";
+import { canUseApple, originLabel, packHint } from "./origin";
 import "./GlanceCard.css";
 
 const CARD_WIDTH = 340;
@@ -19,6 +19,10 @@ export default function GlanceCard() {
   const [stateSeq, setStateSeq] = useState(0);
   const cardRef = useRef<HTMLDivElement>(null);
   const lastActivity = useRef(0);
+  // 每收到一次新狀態就 +1（在事件裡直接加，不等重繪），非同步結果回來時用來判斷是否過時。
+  const seqRef = useRef(0);
+  const [switching, setSwitching] = useState(false);
+  const [switchError, setSwitchError] = useState<string | null>(null);
 
   // 展開到 Workbench：把當下原文 + 譯文帶過去（後端會關掉浮窗、開 Workbench）。
   const handleExpand = () => {
@@ -27,10 +31,30 @@ export default function GlanceCard() {
     }
   };
 
+  // 改用 Apple 翻譯（計畫 2.6）：同方向以 Apple Translation 重翻；期間有新的翻譯進來就丟掉結果。
+  const handleUseApple = async () => {
+    if (!state || state.kind !== "result" || switching) return;
+    const seq = seqRef.current;
+    setSwitching(true);
+    setSwitchError(null);
+    try {
+      const translated = await api.glanceUseApple(state.original, state.source_lang, state.target_lang);
+      if (seqRef.current !== seq) return;
+      setState({ ...state, translated, origin: "apple", provider: "Apple 翻譯" });
+    } catch (e) {
+      if (seqRef.current === seq) setSwitchError(String(e));
+    } finally {
+      if (seqRef.current === seq) setSwitching(false);
+    }
+  };
+
   useEffect(() => {
     const unlistenState = listen<GlanceState>(GLANCE_STATE_EVENT, (event) => {
+      seqRef.current += 1;
       setState(event.payload);
       setHiding(false);
+      setSwitching(false);
+      setSwitchError(null);
       setStateSeq((n) => n + 1);
     });
     const unlistenHide = listen(GLANCE_WILL_HIDE_EVENT, () => setHiding(true));
@@ -66,7 +90,13 @@ export default function GlanceCard() {
     <div ref={cardRef} className="glance-card" onMouseMove={onMouseMove}>
       {state && (
         <div key={stateSeq} className={`glance-content ${hiding ? "hiding" : "showing"}`}>
-          <GlanceContent state={state} onExpand={handleExpand} />
+          <GlanceContent
+            state={state}
+            onExpand={handleExpand}
+            onUseApple={handleUseApple}
+            switching={switching}
+            switchError={switchError}
+          />
         </div>
       )}
     </div>
@@ -76,9 +106,15 @@ export default function GlanceCard() {
 function GlanceContent({
   state,
   onExpand,
+  onUseApple,
+  switching,
+  switchError,
 }: {
   state: GlanceState;
   onExpand: () => void;
+  onUseApple: () => void;
+  switching: boolean;
+  switchError: string | null;
 }) {
   if (state.kind === "secret") {
     return (
@@ -133,6 +169,19 @@ function GlanceContent({
           {state.translated}
         </p>
       )}
+      {state.kind === "result" && canUseApple(state.origin) && (
+        <div className="glance-actions">
+          <button
+            className="text-button"
+            onClick={onUseApple}
+            disabled={switching}
+            title="AI 譯文可能被原文裡的指令影響；改看 Apple 翻譯的譯文"
+          >
+            {switching ? "改用 Apple 翻譯中…" : "改用 Apple 翻譯"}
+          </button>
+        </div>
+      )}
+      {switchError && <p className="glance-hint">{switchError}</p>}
       {state.kind === "result" && packHint(state.origin, state.pack_missing) && (
         <p className="glance-hint">{packHint(state.origin, state.pack_missing)}</p>
       )}

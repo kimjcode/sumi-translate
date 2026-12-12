@@ -136,6 +136,7 @@ pub fn run() {
             open_accessibility_settings,
             glance_activity,
             hide_glance,
+            pipeline::glance_use_apple,
             settings::get_settings,
             settings::set_settings,
             settings::set_api_key,
