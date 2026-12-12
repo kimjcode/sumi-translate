@@ -16,15 +16,27 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # 釘 macos-26（預設 Xcode 26.6、macOS SDK 26.5），與 release.yml 一致；不用 macos-latest，
+    # 避免映像搬家時工具鏈默默換掉（計畫 2.12）。
+    runs-on: macos-26
     timeout-minutes: 40
     permissions:
       contents: read
+    # 計畫 2.12：SDK 不到 26.4（含 Translation、FoundationModels）就讓建置失敗，日常 CI 也把關，
+    # 不讓沒有 Apple 本機引擎的建置默默通過。整個 job 都開，單元測試那步就會先擋下。
+    env:
+      SUMI_REQUIRE_APPLE_ENGINE: "1"
     steps:
       # action 一律釘完整 commit SHA，不用可移動的 tag。
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # 方便日後查是哪一版 Xcode／SDK 建置的。
+      - name: Show the Xcode and SDK versions
+        run: |
+          xcodebuild -version
+          echo "macOS SDK $(xcrun --show-sdk-version)"
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:

@@ -82,7 +82,7 @@ impl PipelineState {
 }
 
 /// 引擎偏好（D14）。目前只有「自動」；設定頁可手動指定引擎後（計畫 2.1）改成讀設定。
-const ENGINE_PREF: &str = "auto";
+const ENGINE_PREF: router::EnginePref = router::EnginePref::Auto;
 
 /// 快取鍵：把「決定路由結果的設定」納入（同一段文字在不同配對/目標/引擎偏好下結果不同）。
 fn cache_key(engine_pref: &str, provider: Provider, routing_sig: &str, text: &str) -> u64 {
@@ -159,7 +159,7 @@ fn translate_and_show(app: &AppHandle, text: String, truncated: bool) {
     let state = app.state::<PipelineState>();
 
     let sig = routing_signature(&settings);
-    let key = cache_key(ENGINE_PREF, provider, &sig, &text);
+    let key = cache_key(ENGINE_PREF.code(), provider, &sig, &text);
     if let Some(hit) = state.cache_get(key) {
         log::info!("cache hit, showing stored translation");
         show(
@@ -296,7 +296,7 @@ async fn run_translation(
         api_key.is_some()
     );
     let started = Instant::now();
-    match router::translate_routed(settings, provider, api_key, client, text).await {
+    match router::translate_routed(settings, ENGINE_PREF, provider, api_key, client, text).await {
         Ok(routed) => {
             // 紅線：只 log 統計值，不 log 內容。
             log::info!(

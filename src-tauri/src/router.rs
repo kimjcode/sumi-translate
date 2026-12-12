@@ -37,6 +37,26 @@ pub enum Origin {
     Mt,
 }
 
+/// 引擎偏好（D14）。設定頁手動指定引擎（計畫 2.1）接上前一律 `Auto`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnginePref {
+    /// 依機器能力自動選：Apple 裝置端模型 → Apple Translation → MT。
+    Auto,
+    /// 使用者手動指定 Google／DeepL：只走 MT，失敗就報錯，不改用其他引擎。
+    #[allow(dead_code)] // 設定頁手動指定引擎（計畫 2.1）接上後使用
+    Mt,
+}
+
+impl EnginePref {
+    /// 快取鍵用代號。
+    pub fn code(self) -> &'static str {
+        match self {
+            EnginePref::Auto => "auto",
+            EnginePref::Mt => "mt",
+        }
+    }
+}
+
 /// 路由後的結果：含實際翻成的目標語言（給 UI 顯示用）。
 #[derive(Clone)]
 pub struct Routed {
@@ -648,23 +668,23 @@ pub async fn translate_preview(
     .await
     .unwrap_or_else(|_| (None, Vec::new()));
     if let Some(tr) = hit {
-        return Ok(Routed {
-            text: tr.text,
-            detected_source: tr.detected_source,
-            target_lang: tgt,
-            engine: Engine::AppleTranslation.display_name().into(),
-            origin: Origin::Apple,
-            source_lang: src,
-            pack_missing: false,
-        });
+        return Ok(routed_from(Hit::apple(tr), src, tgt));
     }
-    mt_or_error(provider, api_key, client, text, src, tgt, attempts).await
+    let mut attempts = attempts;
+    match try_mt(provider, api_key, client, text, &src, &tgt).await {
+        Ok(routed) => Ok(routed),
+        Err(attempt) => {
+            attempts.push(attempt);
+            Err(pick_error(attempts).expect("MT attempt always recorded"))
+        }
+    }
 }
 
 /// 依設定解析目標並翻譯。Glance 與 Workbench 共用此入口。
 /// `api_key` 為 None 表示 MT 沒設 key（只試 Apple 兩層）。
 pub async fn translate_routed(
     settings: &Settings,
+    pref: EnginePref,
     provider: Provider,
     api_key: Option<&str>,
     client: &reqwest::Client,
@@ -673,61 +693,130 @@ pub async fn translate_routed(
     let src = detect_source(text);
     let tgt = resolve_direction(settings, &src);
 
-    let (s, t, x) = (src.clone(), tgt.clone(), text.to_string());
-    let has_mt_key = api_key.is_some();
-    let (hit, attempts) = tauri::async_runtime::spawn_blocking(move || {
-        let mut attempts = Vec::new();
-        let hit = apple_chain_blocking(&SystemApple, &s, &t, &x, has_mt_key, &mut attempts);
-        (hit, attempts)
-    })
-    .await
-    .unwrap_or_else(|_| (None, Vec::new()));
-
-    if let Some(hit) = hit {
-        return Ok(Routed {
-            text: hit.tr.text,
-            detected_source: hit.tr.detected_source,
-            target_lang: tgt,
-            engine: hit.engine.display_name().into(),
-            origin: hit.origin,
-            source_lang: src,
-            pack_missing: hit.pack_missing,
-        });
+    let mut attempts = Vec::new();
+    if pref == EnginePref::Auto {
+        let (s, t, x) = (src.clone(), tgt.clone(), text.to_string());
+        let has_mt_key = api_key.is_some();
+        let (hit, apple_attempts) = tauri::async_runtime::spawn_blocking(move || {
+            let mut attempts = Vec::new();
+            let hit = apple_chain_blocking(&SystemApple, &s, &t, &x, has_mt_key, &mut attempts);
+            (hit, attempts)
+        })
+        .await
+        .unwrap_or_else(|_| (None, Vec::new()));
+        if let Some(hit) = hit {
+            return Ok(routed_from(hit, src, tgt));
+        }
+        attempts = apple_attempts;
     }
 
-    mt_or_error(provider, api_key, client, text, src, tgt, attempts).await
+    match try_mt(provider, api_key, client, text, &src, &tgt).await {
+        Ok(routed) => return Ok(routed),
+        Err(attempt) => attempts.push(attempt),
+    }
+
+    if let Some(pack_missing) = unverified_ai_fallback(pref, &attempts) {
+        let (s, t, x) = (src.clone(), tgt.clone(), text.to_string());
+        let fallback = tauri::async_runtime::spawn_blocking(move || {
+            unverified_ai_blocking(&SystemApple, &s, &t, &x, pack_missing)
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(Attempt { engine: Engine::AppleFm, error: ProviderError::Unavailable("join"), ran: false })
+        });
+        match fallback {
+            Ok(hit) => return Ok(routed_from(hit, src, tgt)),
+            // 放在 MT 之前：都失敗時，給使用者看的仍以 MT 的錯誤為主（有逾時則報逾時）。
+            Err(attempt) => attempts.insert(attempts.len() - 1, attempt),
+        }
+    }
+    Err(pick_error(attempts).expect("MT attempt always recorded"))
 }
 
-/// 最後一層 MT（有 key 才有）；都沒成功就挑一個錯誤給使用者看。
-async fn mt_or_error(
+/// 最後一層 MT（有 key 才有）。沒成功回一筆 Attempt。
+async fn try_mt(
     provider: Provider,
     api_key: Option<&str>,
     client: &reqwest::Client,
     text: &str,
-    src: String,
-    tgt: String,
-    mut attempts: Vec<Attempt>,
-) -> Result<Routed, RouteError> {
+    src: &str,
+    tgt: &str,
+) -> Result<Routed, Attempt> {
     let mt = Engine::Mt(provider);
-    match api_key {
-        None => attempts.push(Attempt { engine: mt, error: ProviderError::MissingKey, ran: false }),
-        Some(key) => match providers::translate(provider, client, key, text, &tgt).await {
-            Ok(tr) => {
-                return Ok(Routed {
-                    text: tr.text,
-                    // provider 有偵測就用它的（較準），否則用本機判斷。
-                    detected_source: tr.detected_source.or(Some(src.clone())),
-                    target_lang: tgt,
-                    engine: mt.display_name().into(),
-                    origin: Origin::Mt,
-                    source_lang: src,
-                    pack_missing: false,
-                })
-            }
-            Err(error) => attempts.push(Attempt { engine: mt, error, ran: true }),
-        },
+    let Some(key) = api_key else {
+        return Err(Attempt { engine: mt, error: ProviderError::MissingKey, ran: false });
+    };
+    match providers::translate(provider, client, key, text, tgt).await {
+        Ok(tr) => Ok(Routed {
+            text: tr.text,
+            // provider 有偵測就用它的（較準），否則用本機判斷。
+            detected_source: tr.detected_source.or(Some(src.to_string())),
+            target_lang: tgt.to_string(),
+            engine: mt.display_name().into(),
+            origin: Origin::Mt,
+            source_lang: src.to_string(),
+            pack_missing: false,
+        }),
+        Err(error) => {
+            log::warn!("engine {} failed: {}", mt.code(), error.log_code());
+            Err(Attempt { engine: mt, error, ran: true })
+        }
     }
-    Err(pick_error(attempts).expect("MT attempt always recorded"))
+}
+
+/// 有 key 但 MT 失敗（例如離線）時，要不要退回「AI 譯文（未經比對）」（Kim 2026-12-13）。
+/// 只在自動模式、且模型是因為「沒有參照」才被讓給 MT 時才退回；使用者手動指定 Google／DeepL
+/// 就直接報錯。回傳 Some(缺語言包)。
+fn unverified_ai_fallback(pref: EnginePref, attempts: &[Attempt]) -> Option<bool> {
+    let mt_failed = attempts.last().is_some_and(|a| matches!(a.engine, Engine::Mt(_)) && a.ran);
+    let held_for_mt = attempts
+        .iter()
+        .any(|a| a.engine == Engine::AppleFm && matches!(a.error, ProviderError::Unavailable("no_reference")));
+    (pref == EnginePref::Auto && mt_failed && held_for_mt).then(|| {
+        attempts
+            .iter()
+            .any(|a| a.engine == Engine::AppleTranslation && matches!(a.error, ProviderError::NotInstalled))
+    })
+}
+
+/// 跑一次沒有參照的裝置端模型：只做不需參照的檢查（沒翻、數字被改），通過就標「未經比對」。
+fn unverified_ai_blocking(
+    backend: &impl AppleBackend,
+    src: &str,
+    tgt: &str,
+    text: &str,
+    pack_missing: bool,
+) -> Result<Hit, Attempt> {
+    let engine = Engine::AppleFm;
+    let (result, ms) = timed(|| backend.run_fm(src, tgt, text));
+    match result {
+        Ok(tr) => match providers::fm_guard::reject_reason(text, &tr.text, None, &base_lang(tgt)) {
+            None => {
+                log::info!("engine apple-fm (unverified, MT failed) ok in {ms}ms");
+                Ok(Hit { engine, tr, origin: Origin::AiUnverified, pack_missing })
+            }
+            Some(why) => {
+                log::warn!("engine apple-fm (unverified) rejected by guard: {why} ({ms}ms)");
+                Err(Attempt { engine, error: ProviderError::Untranslated, ran: true })
+            }
+        },
+        Err(error) => {
+            log::warn!("engine apple-fm (unverified) failed: {} after {ms}ms", error.log_code());
+            Err(Attempt { engine, error, ran: true })
+        }
+    }
+}
+
+fn routed_from(hit: Hit, src: String, tgt: String) -> Routed {
+    Routed {
+        text: hit.tr.text,
+        detected_source: hit.tr.detected_source,
+        target_lang: tgt,
+        engine: hit.engine.display_name().into(),
+        origin: hit.origin,
+        source_lang: src,
+        pack_missing: hit.pack_missing,
+    }
 }
 
 #[cfg(test)]
@@ -1403,5 +1492,79 @@ mod tests {
         let f = fake(OK, OK);
         assert!(preview(&f, "zh").0.is_none());
         assert!(f.ran.lock().unwrap().is_empty());
+    }
+
+    // ---- 有 key 但 MT 失敗：自動模式退回未經比對的 AI（Kim 2026-12-13）----
+
+    fn no_reference_then_mt_failed(fm_ran: bool, at_error: ProviderError) -> Vec<Attempt> {
+        vec![
+            att(Engine::AppleFm, ProviderError::Unavailable("no_reference"), fm_ran),
+            att(Engine::AppleTranslation, at_error, false),
+            att(Engine::Mt(Provider::Google), ProviderError::Network("offline".into()), true),
+        ]
+    }
+
+    #[test]
+    fn auto_mode_falls_back_to_unverified_ai_when_mt_fails() {
+        // 缺語言包、MT 離線 → 退回 AI，並提示下載語言包
+        let attempts = no_reference_then_mt_failed(false, ProviderError::NotInstalled);
+        assert_eq!(unverified_ai_fallback(EnginePref::Auto, &attempts), Some(true));
+        // 系統太舊（不支援）→ 退回 AI，不提示語言包
+        let attempts = no_reference_then_mt_failed(false, ProviderError::Unsupported);
+        assert_eq!(unverified_ai_fallback(EnginePref::Auto, &attempts), Some(false));
+        // 參照這次執行失敗、AI 譯文被讓給 MT → 一樣退回
+        let attempts = no_reference_then_mt_failed(true, ProviderError::Timeout);
+        assert_eq!(unverified_ai_fallback(EnginePref::Auto, &attempts), Some(false));
+    }
+
+    #[test]
+    fn manual_mt_mode_never_falls_back_to_ai() {
+        let attempts = no_reference_then_mt_failed(false, ProviderError::NotInstalled);
+        assert_eq!(unverified_ai_fallback(EnginePref::Mt, &attempts), None);
+        let attempts = vec![att(Engine::Mt(Provider::Deepl), ProviderError::Timeout, true)];
+        assert_eq!(unverified_ai_fallback(EnginePref::Mt, &attempts), None);
+    }
+
+    #[test]
+    fn no_fallback_when_ai_was_not_held_for_mt() {
+        // AI 是被防線擋下（不是讓給 MT）→ 不可拿回來顯示
+        let attempts = vec![
+            att(Engine::AppleFm, ProviderError::Untranslated, true),
+            att(Engine::AppleTranslation, ProviderError::Timeout, true),
+            att(Engine::Mt(Provider::Google), ProviderError::Network("x".into()), true),
+        ];
+        assert_eq!(unverified_ai_fallback(EnginePref::Auto, &attempts), None);
+        // 模型本身不可用 → 沒得退
+        let attempts = vec![
+            att(Engine::AppleFm, ProviderError::Unavailable("apple_intelligence_off"), false),
+            att(Engine::AppleTranslation, ProviderError::NotInstalled, false),
+            att(Engine::Mt(Provider::Google), ProviderError::Network("x".into()), true),
+        ];
+        assert_eq!(unverified_ai_fallback(EnginePref::Auto, &attempts), None);
+        // 沒有 key（MT 沒真的跑）：鏈裡本來就已直接用未經比對的 AI，這裡不再重跑
+        let mut attempts = no_reference_then_mt_failed(false, ProviderError::NotInstalled);
+        attempts[2] = att(Engine::Mt(Provider::Google), ProviderError::MissingKey, false);
+        assert_eq!(unverified_ai_fallback(EnginePref::Auto, &attempts), None);
+    }
+
+    #[test]
+    fn unverified_fallback_runs_model_with_basic_checks() {
+        let f = fake((Ok(()), Ok("下午3點見。")), (Err(ProviderError::NotInstalled), Ok("x")));
+        let hit = unverified_ai_blocking(&f, "en", "zh-TW", "Meet at 3pm.", true).unwrap();
+        assert_eq!((hit.engine, hit.origin, hit.pack_missing), (Engine::AppleFm, Origin::AiUnverified, true));
+        assert_eq!(f.engines(), vec![Engine::AppleFm], "不跑 Apple Translation");
+        // 數字被改 → 不顯示
+        let f = fake((Ok(()), Ok("下午9點見。")), (Err(ProviderError::NotInstalled), Ok("x")));
+        let a = unverified_ai_blocking(&f, "en", "zh-TW", "Meet at 3pm.", true).unwrap_err();
+        assert!(matches!(a.error, ProviderError::Untranslated) && a.ran);
+    }
+
+    #[test]
+    fn failed_fallback_still_reports_the_mt_error() {
+        let mut attempts = no_reference_then_mt_failed(false, ProviderError::NotInstalled);
+        let n = attempts.len();
+        attempts.insert(n - 1, att(Engine::AppleFm, ProviderError::Untranslated, true));
+        let e = pick_error(attempts).unwrap();
+        assert_eq!(e.engine, Engine::Mt(Provider::Google));
     }
 }

@@ -76,6 +76,14 @@ html.workbench-window body {
   background: var(--paper);
 }
 
+/* 反轉方向中（計畫 2.10）：「啟用中」狀態用朱色＋accent 底（ui-spec §1、§2，同設定頁 .key-status.ok） */
+.wb-copy[aria-pressed="true"],
+.wb-copy[aria-pressed="true"]:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+
 /* 主區自適應：≥520 雙欄、<520 堆疊 */
 .wb-main {
   flex: 1 1 auto;

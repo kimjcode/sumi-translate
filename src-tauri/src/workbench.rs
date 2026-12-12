@@ -236,7 +236,18 @@ async fn run_mt(
         WbMode::Preview => {
             crate::router::translate_preview(&snapshot, provider, api_key.as_deref(), &client, &text).await
         }
-        WbMode::Full => crate::router::translate_routed(&snapshot, provider, api_key.as_deref(), &client, &text).await,
+        WbMode::Full => {
+            // 設定頁手動指定引擎（計畫 2.1）接上前一律自動，與 Glance 一致。
+            crate::router::translate_routed(
+                &snapshot,
+                crate::router::EnginePref::Auto,
+                provider,
+                api_key.as_deref(),
+                &client,
+                &text,
+            )
+            .await
+        }
     };
     match routed {
         Ok(routed) => {
