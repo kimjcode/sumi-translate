@@ -107,6 +107,12 @@ fn routing_signature(settings: &Settings) -> String {
 /// 「有新複製 → 翻譯」的主執行緒處理（讀剪貼簿 → 過濾 → Glance）。
 /// 由 monitor 的雙擊分流在主執行緒呼叫（NSPasteboard / 視窗操作都要在主執行緒）。
 pub(crate) fn handle_on_main(app: AppHandle) {
+    // 計畫 2.8：密碼管理器標成機密／暫時的內容，連讀都不讀，優先於字串樣式判斷。
+    if pasteboard::has_secret_marker() {
+        log::info!("clipboard is marked concealed/transient, skipping");
+        show(&app, GlanceMsg::Secret);
+        return;
+    }
     if pasteboard::has_file_url() {
         log::info!("clipboard contains file URL(s), ignoring trigger");
         return;
