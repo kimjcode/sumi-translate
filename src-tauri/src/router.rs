@@ -348,6 +348,18 @@ pub fn engine_timeout(engine: Engine, chars: usize) -> std::time::Duration {
     std::time::Duration::from_millis(ms)
 }
 
+/// Apple Translation 依策略的等待上限：lowLatency 照 `engine_timeout`；highFidelity 放寬成
+/// 3 秒＋每字 15 ms、上限 12 秒（實機驗收 7.3，Kim 2026-12-14：中翻英 highFidelity 每字約 10–12 ms，
+/// 原公式 500 字只等 5.5 秒必逾時；逾時後系統仍在背景翻、重試只會排在後面，#24）。
+pub fn apple_translation_timeout(strategy: Strategy, chars: usize) -> std::time::Duration {
+    match strategy {
+        Strategy::LowLatency => engine_timeout(Engine::AppleTranslation, chars),
+        Strategy::HighFidelity => {
+            std::time::Duration::from_millis((3_000 + 15 * chars as u64).clamp(4_000, 12_000))
+        }
+    }
+}
+
 /// Apple 兩層的實際呼叫（抽成 trait，單元測試可換成假的）。
 pub trait AppleBackend {
     fn ready(&self, engine: Engine, src: &str, tgt: &str) -> Result<(), ProviderError>;
@@ -390,7 +402,7 @@ impl AppleBackend for SystemApple {
         tgt: &str,
         text: &str,
     ) -> Result<providers::Translation, ProviderError> {
-        let limit = engine_timeout(Engine::AppleTranslation, text.chars().count());
+        let limit = apple_translation_timeout(strategy, text.chars().count());
         providers::apple_translation::translate_blocking(src, tgt, text, strategy, limit)
     }
 
@@ -664,6 +676,17 @@ fn length_route(pref: EnginePref, src: &str, tgt: &str, chars: usize, has_mt_key
     }
 }
 
+/// 原文已經是目標語言（例如中文原文反轉到繁中）、又不能送 MT（沒有 key，或手動鎖定 Apple）：
+/// 不顯示「尚未設定 key」，改說「原文已經是○○，不需要翻譯」（實機驗收 7.3，Glance 與 Workbench 一致）。
+/// 有 key 時照 D14 交給 MT（例如繁簡轉換）。
+fn same_language_error(pref: EnginePref, src: &str, tgt: &str, has_mt_key: bool) -> Option<RouteError> {
+    let mt_allowed = pref != EnginePref::Apple && has_mt_key;
+    (base_lang(src) == base_lang(tgt) && !mt_allowed).then(|| RouteError {
+        engine: Engine::AppleTranslation,
+        error: ProviderError::SameLanguage(tgt.to_string()),
+    })
+}
+
 fn too_long_error() -> RouteError {
     log::info!("text over local long-text limit for this direction; not sent to any engine");
     RouteError { engine: Engine::AppleTranslation, error: ProviderError::TooLongForLocal }
@@ -849,6 +872,9 @@ pub async fn translate_routed(
     let tgt = resolve_direction(settings, &src);
 
     let mut attempts = Vec::new();
+    if let Some(e) = same_language_error(pref, &src, &tgt, api_key.is_some()) {
+        return Err(e);
+    }
     let route = length_route(pref, &src, &tgt, text.chars().count(), api_key.is_some());
     if route == LengthRoute::TooLong {
         return Err(too_long_error());
@@ -1468,6 +1494,22 @@ mod tests {
         assert_eq!(engine_timeout(Engine::Mt(Provider::Google), 100), Duration::from_secs(10));
     }
 
+    #[test]
+    fn high_fidelity_waits_longer_than_low_latency() {
+        use std::time::Duration;
+        let hf = |n| apple_translation_timeout(Strategy::HighFidelity, n);
+        let ll = |n| apple_translation_timeout(Strategy::LowLatency, n);
+        // 實機驗收 7.3：500 字中翻英 highFidelity 約 5–6 秒，原本 5.5 秒必逾時
+        assert_eq!(hf(500), Duration::from_millis(10_500));
+        assert_eq!(hf(300), Duration::from_millis(7_500));
+        assert_eq!(hf(20), Duration::from_millis(4_000), "短句下限 4 秒");
+        assert_eq!(hf(2_000), Duration::from_secs(12), "上限 12 秒");
+        // lowLatency 照原公式
+        assert_eq!(ll(500), Duration::from_millis(5_500));
+        assert_eq!(ll(20), engine_timeout(Engine::AppleTranslation, 20));
+        assert_eq!(ll(5_000), Duration::from_secs(10));
+    }
+
     // ---- 參照改 lowLatency（計畫 1.5，3b）----
 
     const HF: &str = "市議會於星期二開會，討論新的自行車道。幾位居民發言支持該計畫。";
@@ -2012,5 +2054,39 @@ mod tests {
             &s, EnginePref::Apple, Provider::Google, Some("not-a-real-key"), &client, &text,
         ));
         assert!(matches!(pv.err().map(|e| e.error), Some(ProviderError::TooLongForLocal)));
+    }
+
+    // ---- 同語言＋沒有 key（實機驗收 7.3）----
+
+    #[test]
+    fn same_language_without_key_says_no_translation_needed() {
+        use EnginePref::*;
+        let e = same_language_error(Auto, "zh", "zh-TW", false).expect("同語言＋沒 key");
+        assert_eq!(e.user_message(providers::Surface::Glance), "原文已經是繁體中文，不需要翻譯");
+        assert_eq!(e.user_message(providers::Surface::Workbench), "原文已經是繁體中文，不需要翻譯", "兩邊一致");
+        // 依目標語言動態顯示
+        let e = same_language_error(Auto, "en", "en", false).unwrap();
+        assert_eq!(e.user_message(providers::Surface::Glance), "原文已經是英文，不需要翻譯");
+        let e = same_language_error(Auto, "ja", "ja", false).unwrap();
+        assert!(e.user_message(providers::Surface::Glance).contains("日文"));
+        // 鎖定 Apple：有 key 也不送 MT → 同樣提示
+        assert!(same_language_error(Apple, "zh", "zh-TW", true).is_some());
+        // 有 key（自動／手動 MT）：照 D14 交給 MT
+        assert!(same_language_error(Auto, "zh", "zh-TW", true).is_none());
+        assert!(same_language_error(Mt, "zh", "zh-CN", true).is_none());
+        // 不同語言不受影響
+        assert!(same_language_error(Auto, "en", "zh-TW", false).is_none());
+    }
+
+    #[test]
+    fn same_language_without_key_is_not_reported_as_missing_key() {
+        let s = Settings { lang_mode: LangMode::Fixed, target_lang: "zh-TW".into(), ..Settings::default() };
+        let client = reqwest::Client::new();
+        let r = tauri::async_runtime::block_on(translate_routed(
+            &s, EnginePref::Auto, Provider::Google, None, &client, "今天下午三點開會，請準時出席。",
+        ));
+        let e = r.err().expect("同語言沒 key");
+        assert!(matches!(e.error, ProviderError::SameLanguage(_)));
+        assert!(!e.user_message(providers::Surface::Glance).contains("API key"));
     }
 }

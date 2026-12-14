@@ -15,8 +15,15 @@ import {
   WorkbenchInput,
 } from "../services/api";
 import DictionaryCard, { DictCardState } from "./DictionaryCard";
-import { wordAtCaret, sentenceAtCaret } from "./caretText";
-import { AI_IDLE_MS, PREVIEW_DEBOUNCE_MS, previewIsFinal, shouldApply, WbMode } from "./retranslate";
+import { insertAtSelection, wordAtCaret, sentenceAtCaret } from "./caretText";
+import {
+  AI_IDLE_MS,
+  PREVIEW_DEBOUNCE_MS,
+  previewIsFinal,
+  shouldApply,
+  shouldAutoTranslate,
+  WbMode,
+} from "./retranslate";
 import { dictCacheKey, flipTarget, pairingFromSettings } from "./direction";
 import { Origin, originLabel } from "../glance/origin";
 import "./Workbench.css";
@@ -86,6 +93,8 @@ export default function Workbench() {
     activeKey.current = null;
     // 游標就緒：空白 ⌘CC 開的空 Workbench 要能直接打字。
     requestAnimationFrame(() => originalRef.current?.focus());
+    // Glance 翻譯中／失敗時展開：有原文、沒有譯文 → 自己跑完整翻譯（實機驗收 7.4）。
+    if (shouldAutoTranslate(input)) retranslate(input.original, "full");
   };
 
   // 把 AI 字義完成的內容寫回 session 快取（def done/error 時呼叫）。
@@ -203,9 +212,12 @@ export default function Workbench() {
             // 超過本機長文上限：預覽與完整翻譯都直接顯示提示，不先閃出預覽譯文。
             setTranslated("");
             setSource(null);
+            setTargetLang(res.target_lang);
             setStatus(res.message);
             break;
           case "error":
+            // 失敗也更新方向標示（實機驗收 7.3），避免停在舊方向。
+            setTargetLang(res.target_lang);
             // 預覽失敗（例如沒有 Apple Translation 也沒有 key）不打擾，等停頓後的完整翻譯回報。
             if (mode === "full") setStatus(res.message);
             break;
@@ -251,6 +263,27 @@ export default function Workbench() {
     setStatus("");
     if (original.trim()) scheduleRetranslate(original, 0);
     else rev.current += 1;
+  };
+
+  // 貼上（實機驗收 7.1）：先攔下預設貼上，等後端查剪貼簿有沒有密碼管理器的機密標記。
+  // 有標記 → 不寫進原文框；沒有 → 插入目前選區再排程重翻。只查標記、不讀內容（Apple「密碼」App 不加標記，
+  // 那種仍只能靠文字特徵判斷）。
+  const onOriginalPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    e.preventDefault();
+    const pasted = e.clipboardData.getData("text/plain");
+    if (!pasted) return;
+    api.workbenchPasteMarkedSecret().then((marked) => {
+      if (marked) {
+        setStatus("已略過可能的機密內容");
+        return;
+      }
+      const ta = originalRef.current;
+      if (!ta) return;
+      // 檢查期間使用者可能又動了游標，用當下的選區。
+      const next = insertAtSelection(ta.value, pasted, ta.selectionStart, ta.selectionEnd);
+      onOriginalChange(next.text);
+      requestAnimationFrame(() => ta.setSelectionRange(next.caret, next.caret));
+    });
   };
 
   // 手動「AI 翻譯」：不等停頓，直接跑完整路由。
@@ -442,6 +475,7 @@ export default function Workbench() {
             value={original}
             spellCheck={false}
             onChange={(e) => onOriginalChange(e.target.value)}
+            onPaste={onOriginalPaste}
             onMouseUp={onOriginalMouseUp}
           />
         </section>

@@ -138,16 +138,26 @@ pub(crate) fn handle_on_main(app: AppHandle) {
     }
 }
 
+/// ⌘↩ 可展開的內容（純邏輯）：有結果帶原文＋譯文；翻譯中也能展開（實機驗收 7.4），
+/// 帶原文、譯文空白，由 Workbench 自己翻。機密／錯誤卡片沒有原文可帶 → 不可展開。
+/// （翻譯失敗時沿用翻譯中設下的原文，見 `translate_and_show`。）
+fn expandable_of(msg: &GlanceMsg) -> Option<(String, String, String)> {
+    match msg {
+        GlanceMsg::Result { original, translated, target_lang, .. } => {
+            Some((original.clone(), translated.clone(), target_lang.clone()))
+        }
+        GlanceMsg::Loading { original, target_lang, .. } => {
+            Some((original.clone(), String::new(), target_lang.clone()))
+        }
+        _ => None,
+    }
+}
+
 fn show(app: &AppHandle, msg: GlanceMsg) {
-    // 只有 Result 可展開到 Workbench；其餘狀態清掉，避免 ⌘↩ 展開到舊內容。
-    match &msg {
-        GlanceMsg::Result {
-            original,
-            translated,
-            target_lang,
-            ..
-        } => glance::set_expandable(app, original.clone(), translated.clone(), target_lang.clone()),
-        _ => glance::clear_expandable(app),
+    // 其餘狀態清掉，避免 ⌘↩ 展開到舊內容。
+    match expandable_of(&msg) {
+        Some((original, translated, target_lang)) => glance::set_expandable(app, original, translated, target_lang),
+        None => glance::clear_expandable(app),
     }
     let _ = app.emit_to(glance::GLANCE_LABEL, STATE_EVENT, msg);
     glance::show_at_cursor(app);
@@ -244,6 +254,9 @@ fn translate_and_show(app: &AppHandle, text: String, truncated: bool) {
                 if !glance::is_visible(&app2) {
                     return;
                 }
+                // 失敗也能 ⌘↩ 展開（實機驗收 7.4）：帶原文、譯文空白，目標用解析後的方向，由 Workbench 重翻。
+                let target = router::resolve_direction(&settings, &router::detect_source(&text));
+                glance::set_expandable(&app2, text.clone(), String::new(), target);
                 let _ = app2.emit_to(glance::GLANCE_LABEL, STATE_EVENT, GlanceMsg::Error { message });
                 glance::touch_idle(&app2);
             }
@@ -508,5 +521,30 @@ mod tests {
         reversed.my_lang = "zh-TW".into();
         reversed.counterpart_lang = "en".into();
         assert_ne!(routing_signature(&pairing), routing_signature(&reversed));
+    }
+
+    #[test]
+    fn glance_can_expand_while_loading_but_not_secret_or_error() {
+        let loading = GlanceMsg::Loading {
+            original: "Hello".into(),
+            truncated: false,
+            target_lang: "zh-TW".into(),
+            provider: String::new(),
+        };
+        assert_eq!(expandable_of(&loading), Some(("Hello".into(), String::new(), "zh-TW".into())));
+        let result = GlanceMsg::Result {
+            original: "Hello".into(),
+            translated: "你好".into(),
+            detected_source: Some("en".into()),
+            truncated: false,
+            target_lang: "zh-TW".into(),
+            provider: "Apple 翻譯".into(),
+            origin: router::Origin::Apple,
+            source_lang: "en".into(),
+            pack_missing: false,
+        };
+        assert_eq!(expandable_of(&result), Some(("Hello".into(), "你好".into(), "zh-TW".into())));
+        assert_eq!(expandable_of(&GlanceMsg::Secret), None, "機密不可展開");
+        assert_eq!(expandable_of(&GlanceMsg::Error { message: "x".into() }), None);
     }
 }

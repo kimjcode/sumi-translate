@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { wordAtCaret, sentenceAtCaret } from "./caretText";
+import { insertAtSelection, wordAtCaret, sentenceAtCaret } from "./caretText";
 
 // 小工具：以游標「點在」某字元上來呼叫（click 情境 start === end）。
 const at = (text: string, pos: number) => wordAtCaret(text, pos, pos);
@@ -116,5 +116,20 @@ describe("sentenceAtCaret — 句界切分", () => {
     const text = "你好世界。第二句！第三句？";
     const pos = text.indexOf("第二") + 1;
     expect(sentenceAtCaret(text, pos)).toBe("第二句！");
+  });
+});
+
+describe("insertAtSelection", () => {
+  it("游標處插入，游標移到貼上內容後面", () => {
+    expect(insertAtSelection("Hello world", "big ", 6, 6)).toEqual({ text: "Hello big world", caret: 10 });
+  });
+  it("有選取就取代選取的部分", () => {
+    expect(insertAtSelection("Hello world", "there", 6, 11)).toEqual({ text: "Hello there", caret: 11 });
+  });
+  it("空白原文框直接貼上", () => {
+    expect(insertAtSelection("", "貼上的文字", 0, 0)).toEqual({ text: "貼上的文字", caret: 5 });
+  });
+  it("選區超出範圍時夾回文字長度內", () => {
+    expect(insertAtSelection("abc", "X", 10, 20)).toEqual({ text: "abcX", caret: 4 });
   });
 });

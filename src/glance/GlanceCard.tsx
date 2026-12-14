@@ -9,6 +9,7 @@ import {
   langShortLabel,
 } from "../services/api";
 import { canUseApple, originLabel, packHint } from "./origin";
+import { expandPayload } from "./expand";
 import "./GlanceCard.css";
 
 const CARD_WIDTH = 340;
@@ -26,10 +27,10 @@ export default function GlanceCard() {
   const [copied, setCopied] = useState(false);
 
   // 展開到 Workbench：把當下原文 + 譯文帶過去（後端會關掉浮窗、開 Workbench）。
+  // 翻譯中也能展開（實機驗收 7.4）：譯文空白，Workbench 自己翻。
   const handleExpand = () => {
-    if (state && state.kind === "result") {
-      api.openWorkbench(state.original, state.translated, state.target_lang);
-    }
+    const p = expandPayload(state);
+    if (p) api.openWorkbench(p.original, p.translated, p.targetLang);
   };
 
   // 改用 Apple 翻譯（計畫 2.6）：同方向以 Apple Translation 重翻；期間有新的翻譯進來就丟掉結果。
@@ -169,7 +170,7 @@ function GlanceContent({
         <button
           className="expand-button"
           onClick={onExpand}
-          disabled={state.kind !== "result"}
+          disabled={expandPayload(state) === null}
           title="展開到可編輯的工作台"
         >
           展開 ⌘↩

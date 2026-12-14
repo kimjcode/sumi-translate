@@ -40,8 +40,9 @@ export type WbTranslation =
   | { kind: "empty" }
   | { kind: "stale" }
   // 中日韓→拉丁語系超過本機長文上限、又不能送 MT（issues #24）：預覽也直接顯示提示。
-  | { kind: "too_long"; message: string }
-  | { kind: "error"; message: string };
+  | { kind: "too_long"; message: string; target_lang: string }
+  // 失敗也帶解析後的方向，方向標示才不會停在舊值（實機驗收 7.3）。
+  | { kind: "error"; message: string; target_lang: string };
 
 export interface DictMeaning {
   part_of_speech: string;
@@ -112,6 +113,8 @@ export const api = {
     invoke<void>("open_workbench", { original, translated, targetLang }),
   getWorkbenchInput: () => invoke<WorkbenchInput | null>("get_workbench_input"),
   closeWorkbench: () => invoke<void>("close_workbench"),
+  // 貼上前檢查剪貼簿有沒有密碼管理器的機密標記（只回有／沒有，不回內容；實機驗收 7.1）。
+  workbenchPasteMarkedSecret: () => invoke<boolean>("workbench_paste_marked_secret"),
   workbenchTranslate: (text: string, mode: WbMode, targetOverride: string | null) =>
     invoke<WbTranslation>("workbench_translate", { text, mode, targetOverride }),
   dictionaryLookup: (word: string) => invoke<DictLookup>("dictionary_lookup", { word }),

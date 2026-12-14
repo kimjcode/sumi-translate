@@ -45,3 +45,11 @@ export function previewIsFinal(res: WbTranslation): boolean {
       return false;
   }
 }
+
+/**
+ * 開 Workbench 時要不要自動跑完整翻譯（實機驗收 7.4）：Glance 還在翻譯中或失敗時展開，
+ * 帶過來的是「有原文、沒有譯文」，Workbench 要自己翻，否則譯文區一直空白。
+ */
+export function shouldAutoTranslate(input: { original: string; translated: string }): boolean {
+  return input.original.trim() !== "" && input.translated === "";
+}

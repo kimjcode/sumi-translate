@@ -55,6 +55,26 @@ pub enum ProviderError {
     Untranslated,
     /// 中／日／韓 → 拉丁語系超過本機長文上限，又不能送 MT（沒有 key 或手動鎖定 Apple；issues #24）。
     TooLongForLocal,
+    /// 原文已經是目標語言、又不能送 MT（沒有 key 或手動鎖定 Apple；實機驗收 7.3）。附目標語言碼。
+    SameLanguage(String),
+}
+
+/// 目標語言的中文名稱（使用者看的訊息用）。
+pub fn lang_display_name(code: &str) -> String {
+    let lower = code.to_lowercase();
+    match lower.as_str() {
+        "zh-cn" | "zh-sg" | "zh-hans" => "簡體中文".into(),
+        l if l == "zh" || l.starts_with("zh-") => "繁體中文".into(),
+        l => match l.split(['-', '_']).next().unwrap_or(l) {
+            "en" => "英文".into(),
+            "ja" => "日文".into(),
+            "ko" => "韓文".into(),
+            "fr" => "法文".into(),
+            "de" => "德文".into(),
+            "es" => "西班牙文".into(),
+            _ => code.to_string(),
+        },
+    }
 }
 
 /// 錯誤訊息顯示在哪裡（外部審閱第 6 條）：重試方法不同——Glance 再按一次 ⌘C，Workbench 停頓後會自動重試。
@@ -116,6 +136,9 @@ impl ProviderError {
             ProviderError::Unavailable(_) => format!("{name}暫時無法使用 — 請稍後再試"),
             ProviderError::Timeout => format!("{name}回應逾時 — {}", surface.retry_hint()),
             ProviderError::Untranslated => format!("{name}沒有產生譯文 — {}", surface.retry_hint()),
+            ProviderError::SameLanguage(tgt) => {
+                format!("原文已經是{}，不需要翻譯", lang_display_name(tgt))
+            }
             ProviderError::TooLongForLocal => format!(
                 "超過本機長文上限（{} 字），請分段處理，或於設定填入 API Key 解鎖",
                 crate::router::LOCAL_MAX_CJK_TO_LATIN
@@ -136,6 +159,7 @@ impl ProviderError {
             ProviderError::Timeout => "timeout",
             ProviderError::Untranslated => "untranslated",
             ProviderError::TooLongForLocal => "too_long_local",
+            ProviderError::SameLanguage(_) => "same_language",
         }
     }
 }

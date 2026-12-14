@@ -203,6 +203,43 @@
     - 預覽也先判斷長度與方向：超過上限又不能送 MT 時直接回提示，不先閃出預覽譯文。
 - **狀態**：Fixed（修法全部定案；待 Kim 實機驗證）
 
+### 25. Workbench 貼上沒檢查密碼管理器的機密標記
+- **症狀**：實機驗收 2.8 時，在密碼 App 按「複製密碼」後雙擊 ⌘C，只開出空白 Workbench。
+- **根因**：
+  - 這次雙擊沒有產生新複製，照設計開空白 Workbench，密碼沒有被讀取。
+  - 真正的缺口在 Workbench 手動 ⌘V：Workbench 只看文字特徵，不看剪貼簿標記。一般長相的密碼會被當成普通文字，有 key 時會送 MT。
+  - Kim 實測（2026-12-14）：Apple 內建「密碼」App 複製出來的只有 `public.utf8-plain-text`、`NSStringPboardType`，**沒有** Concealed／Transient 標記，和一般文字無法區分，只能靠文字特徵。
+- **修法**：
+  - Workbench 貼上時先 `preventDefault`。
+  - 後端 `workbench_paste_marked_secret` 檢查標記，只回有／沒有，不讀內容。
+  - 有標記：不寫進原文框，顯示「已略過可能的機密內容」。沒有標記：插入目前選區再重翻。
+  - 這道防線對 1Password／Bitwarden 等會加標記的密碼管理器有效。
+- **狀態**：Fixed（待實機驗證）
+
+### 26. #24 改走 highFidelity 後，Apple Translation 逾時沒跟著放寬
+- **症狀**：剛好 500 字的中文翻英文（沒有 key），Glance 與 Workbench 都逾時。
+  - Workbench 逾時後，方向標示仍停在「→ 繁中」。
+  - 按 ⇄ 反轉成同語言後，跳出「尚未設定 Google API key」。
+- **根因**：
+  - 逾時公式（3 秒＋每字 5 ms）沒分策略，500 字只等 5.5 秒；中翻英 highFidelity 每字約 10–12 ms。
+  - Workbench 只在成功時更新方向標示。
+  - 同語言照 D14 交給 MT，沒有 key 就報「尚未設定 key」。
+- **修法**：
+  - highFidelity 逾時改成 3 秒＋每字 15 ms，上限 12 秒（`apple_translation_timeout`）；lowLatency 不變。
+  - 失敗時也回傳解析後的方向，Workbench 照樣更新方向標示。
+  - 同語言又不能送 MT（沒有 key，或鎖定 Apple）時，改顯示「原文已經是{目標語言}，不需要翻譯」，Glance 與 Workbench 一致。
+- **狀態**：Fixed（待實機驗證）
+
+### 27. Glance 翻譯中按 ⌘↩ 沒反應
+- **症狀**：雙擊 ⌘C 後，Glance 還在翻譯中就按 ⌘↩，Workbench 打不開。
+- **根因**：只有翻譯結果出來後才設可展開內容（翻譯中與失敗時都清掉），前端的「展開」按鈕也只在有結果時能按。
+- **修法**：
+  - 翻譯中與失敗時也設可展開內容：帶原文、譯文空白，目標語言用已解析的方向，否則用設定預設值。
+  - 展開按鈕在翻譯中也能按。
+  - Workbench 收到「有原文、沒有譯文」時自動跑完整翻譯。
+  - 注意：Glance 那筆翻譯仍在系統佇列（#24），Workbench 第一次可能稍慢。
+- **狀態**：Fixed（待實機驗證）
+
 ## 已知取捨與排查線索（非缺陷 · 對應 audit L2/L3）
 
 > 這節記「已知、目前可接受、不打算改」的點，避免日後被當新 bug 重查。

@@ -171,6 +171,7 @@ pub fn run() {
             workbench::get_workbench_input,
             workbench::close_workbench,
             workbench::workbench_translate,
+            workbench::workbench_paste_marked_secret,
             workbench::dictionary_lookup,
             workbench::gemini_define,
         ])

@@ -138,3 +138,7 @@
   - ⑧ `apple_chain_blocking` 超過 `fm_max_chars` 一律不跑模型（拿掉 `&& at_ready.is_ok()`）；離線 MT 失敗的未經比對退路因此也不會送超長文（有測試）。
   - `cargo test --lib` 171 綠、`tsc`＋`npm test` 40 綠。
 - 2026-12-14：**同語言預覽（Kim 拍板、Gemini 建議）**：`preview_blocking` 遇到同語言（例如固定目標繁中、原文也是中文）改回 `Preview::Unavailable(Unsupported)`，與 `apple_chain_blocking` 一致。自動＋有 key 預覽走 MT（`previewIsFinal` 取消停頓後的完整翻譯）；沒 key 不預覽；鎖定 Apple 不送 MT。`cargo test --lib` 172 綠、`tsc`＋`npm test` 40 綠。第 3 條的 React 元件測試 Kim 決定不加，靠實機驗收。
+- 2026-12-14：**實機驗收第一批修正 commit 1（7.1、7.3、7.4；issues #25–#27）**：
+  - 7.1：Workbench 貼上先 `preventDefault`，`workbench_paste_marked_secret` 只回有／沒有標記（主執行緒讀型別，檢查不了時擋下）；沒標記才用 `insertAtSelection` 插入選區。
+  - 7.3：`apple_translation_timeout`：highFidelity 3 秒＋每字 15 ms、上限 12 秒，lowLatency 不變。`WbTranslation::Error／TooLong` 帶 `target_lang`，失敗也更新方向。同語言又不能送 MT 時回 `ProviderError::SameLanguage`，提示「原文已經是{目標語言}，不需要翻譯」。
+  - 7.4：`expandable_of`：翻譯中也可展開；失敗時補設可展開內容（目標用解析後的方向）。`GlanceCard` 改用 `expandPayload`；Workbench `shouldAutoTranslate` 為真時自動跑完整翻譯。

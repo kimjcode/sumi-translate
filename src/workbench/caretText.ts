@@ -32,3 +32,16 @@ export function sentenceAtCaret(text: string, pos: number): string {
   const sentence = text.slice(l, r).trim();
   return sentence || text.trim();
 }
+
+/// 把貼上的文字放進目前選區（取代選取的部分），回傳新內容與貼上後的游標位置。
+/// Workbench 貼上要先等機密標記檢查（實機驗收 7.1），所以由程式自己插入，不讓瀏覽器預設貼上。
+export function insertAtSelection(
+  text: string,
+  insert: string,
+  start: number,
+  end: number,
+): { text: string; caret: number } {
+  const s = Math.max(0, Math.min(start, text.length));
+  const e = Math.max(s, Math.min(end, text.length));
+  return { text: text.slice(0, s) + insert + text.slice(e), caret: s + insert.length };
+}

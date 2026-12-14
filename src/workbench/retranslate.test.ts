@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { WbTranslation } from "../services/api";
-import { AI_IDLE_MS, PREVIEW_DEBOUNCE_MS, previewIsFinal, shouldApply } from "./retranslate";
+import { AI_IDLE_MS, PREVIEW_DEBOUNCE_MS, previewIsFinal, shouldApply, shouldAutoTranslate } from "./retranslate";
 
 describe("shouldApply", () => {
   it("最新版本的預覽與完整譯文都顯示", () => {
@@ -48,13 +48,13 @@ describe("previewIsFinal", () => {
   });
 
   it("超過本機長文上限、機密、空白：完整翻譯也是同樣結果，取消", () => {
-    expect(previewIsFinal({ kind: "too_long", message: "超過本機長文上限" })).toBe(true);
+    expect(previewIsFinal({ kind: "too_long", message: "超過本機長文上限", target_lang: "en" })).toBe(true);
     expect(previewIsFinal({ kind: "secret" })).toBe(true);
     expect(previewIsFinal({ kind: "empty" })).toBe(true);
   });
 
   it("預覽失敗或過時：不影響完整翻譯", () => {
-    expect(previewIsFinal({ kind: "error", message: "x" })).toBe(false);
+    expect(previewIsFinal({ kind: "error", message: "x", target_lang: "en" })).toBe(false);
     expect(previewIsFinal({ kind: "stale" })).toBe(false);
   });
 
@@ -65,3 +65,13 @@ describe("previewIsFinal", () => {
   });
 });
 
+describe("shouldAutoTranslate", () => {
+  it("Glance 翻譯中／失敗時展開（有原文、沒譯文）：自動跑完整翻譯", () => {
+    expect(shouldAutoTranslate({ original: "Hello", translated: "" })).toBe(true);
+  });
+  it("已有譯文、空白 Workbench、只有空白字元：不自動翻", () => {
+    expect(shouldAutoTranslate({ original: "Hello", translated: "你好" })).toBe(false);
+    expect(shouldAutoTranslate({ original: "", translated: "" })).toBe(false);
+    expect(shouldAutoTranslate({ original: "  \n", translated: "" })).toBe(false);
+  });
+});

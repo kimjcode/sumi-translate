@@ -99,9 +99,13 @@ pub enum WbTranslation {
     /// 中日韓→拉丁語系超過本機長文上限、又不能送 MT（issues #24）：預覽與完整翻譯都直接顯示提示。
     TooLong {
         message: String,
+        /// 解析後的目標語言（失敗時方向標示也要正確，實機驗收 7.3）。
+        target_lang: String,
     },
     Error {
         message: String,
+        /// 解析後的目標語言（失敗時方向標示也要正確，實機驗收 7.3）。
+        target_lang: String,
     },
 }
 
@@ -278,13 +282,54 @@ async fn run_mt(
                 engine: routed.engine,
             }
         }
-        // 超過本機長文上限：預覽也直接顯示提示（不先閃出預覽再報錯）。
-        Err(e) if matches!(e.error, ProviderError::TooLongForLocal) => WbTranslation::TooLong {
-            message: e.user_message(providers::Surface::Workbench),
-        },
-        Err(e) => WbTranslation::Error {
-            message: e.user_message(providers::Surface::Workbench),
-        },
+        Err(e) => {
+            // 失敗時也回傳解析後的方向（與路由用同一套判斷），Workbench 方向標示才不會停在舊值。
+            let target = crate::router::resolve_direction(&snapshot, &crate::router::detect_source(&text));
+            wb_error(&e, target)
+        }
+    }
+}
+
+/// 翻譯失敗 → 給 Workbench 的結果（純邏輯）。超過本機長文上限：預覽也直接顯示提示（不先閃出預覽再報錯）。
+fn wb_error(e: &crate::router::RouteError, target_lang: String) -> WbTranslation {
+    let message = e.user_message(providers::Surface::Workbench);
+    if matches!(e.error, ProviderError::TooLongForLocal) {
+        WbTranslation::TooLong { message, target_lang }
+    } else {
+        WbTranslation::Error { message, target_lang }
+    }
+}
+
+/// Workbench 貼上前檢查（實機驗收 7.1）：剪貼簿有沒有密碼管理器的機密標記（Concealed／Transient）。
+/// 只回傳有／沒有，不讀、不回傳內容（紅線）。NSPasteboard 要在主執行緒讀。
+/// 檢查不了（主執行緒沒回應）時當作有標記擋下：寧可這次不貼，也不讓機密進原文框。
+#[tauri::command]
+pub async fn workbench_paste_marked_secret(app: AppHandle) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    if app
+        .run_on_main_thread(move || {
+            let _ = tx.send(crate::monitor::pasteboard::has_secret_marker());
+        })
+        .is_err()
+    {
+        log::warn!("paste check: main thread unavailable; blocking paste");
+        return true;
+    }
+    let marked = tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(Duration::from_secs(1)))
+        .await
+        .ok()
+        .and_then(Result::ok);
+    match marked {
+        Some(m) => {
+            if m {
+                log::info!("workbench paste: clipboard marked concealed/transient, skipped");
+            }
+            m
+        }
+        None => {
+            log::warn!("paste check timed out; blocking paste");
+            true
+        }
     }
 }
 
@@ -492,5 +537,20 @@ mod tests {
         let flipped = crate::router::resolve_direction(&apply_target_override(pairing(), Some("en")), "ja");
         assert_eq!(flipped, "en");
         assert_eq!(crate::router::fm_max_chars("ja", &flipped), 300);
+    }
+
+    #[test]
+    fn failed_translation_still_reports_the_resolved_direction() {
+        use crate::router::{Engine, RouteError};
+        let timeout = RouteError { engine: Engine::AppleTranslation, error: ProviderError::Timeout };
+        match wb_error(&timeout, "en".into()) {
+            WbTranslation::Error { message, target_lang } => {
+                assert_eq!(target_lang, "en");
+                assert!(message.contains("停頓後會自動重試"));
+            }
+            _ => panic!("expected Error"),
+        }
+        let too_long = RouteError { engine: Engine::AppleTranslation, error: ProviderError::TooLongForLocal };
+        assert!(matches!(wb_error(&too_long, "en".into()), WbTranslation::TooLong { target_lang, .. } if target_lang == "en"));
     }
 }
