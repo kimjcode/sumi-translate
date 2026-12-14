@@ -137,3 +137,4 @@
   - ⑥ 新增 `providers::Surface { Glance, Workbench }`，`user_message_named(name, surface)`／`RouteError::user_message(surface)`；逾時、沒產生譯文在 Workbench 寫「停頓後會自動重試，或按「AI 翻譯」」，Glance 維持「再按一次 ⌘C 重試」。
   - ⑧ `apple_chain_blocking` 超過 `fm_max_chars` 一律不跑模型（拿掉 `&& at_ready.is_ok()`）；離線 MT 失敗的未經比對退路因此也不會送超長文（有測試）。
   - `cargo test --lib` 171 綠、`tsc`＋`npm test` 40 綠。
+- 2026-12-14：**同語言預覽（Kim 拍板、Gemini 建議）**：`preview_blocking` 遇到同語言（例如固定目標繁中、原文也是中文）改回 `Preview::Unavailable(Unsupported)`，與 `apple_chain_blocking` 一致。自動＋有 key 預覽走 MT（`previewIsFinal` 取消停頓後的完整翻譯）；沒 key 不預覽；鎖定 Apple 不送 MT。`cargo test --lib` 172 綠、`tsc`＋`npm test` 40 綠。第 3 條的 React 元件測試 Kim 決定不加，靠實機驗收。

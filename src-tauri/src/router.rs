@@ -729,10 +729,10 @@ pub async fn apple_translation_only(src: &str, tgt: &str, text: &str) -> Result<
 #[derive(Debug)]
 enum Preview {
     Shown(providers::Translation),
-    /// Apple Translation 可用，只是這次沒有快速模式（不支援、已記住不支援、逾時、同語言）：
+    /// Apple Translation 可用，只是這次沒有快速模式（不支援、已記住不支援、逾時）：
     /// 完整翻譯仍走本機，所以不預覽、也不送 MT。
     NoFastMode,
-    /// Apple Translation 不可用（舊系統、缺語言包）：完整翻譯會讓給 MT，預覽才可以用 MT。
+    /// Apple Translation 不可用（舊系統、缺語言包、同語言）：完整翻譯會讓給 MT，預覽才可以用 MT。
     Unavailable(ProviderError),
 }
 
@@ -742,8 +742,9 @@ enum Preview {
 /// 每 0.4 秒打字送一次會堆積。lowLatency 不支援（或已記住不支援）、逾時就沒有預覽，等完整翻譯。
 fn preview_blocking(backend: &impl AppleBackend, src: &str, tgt: &str, text: &str) -> Preview {
     let engine = Engine::AppleTranslation;
+    // 同語言（例如固定目標繁中、原文也是中文）不是 Apple 的工作，與 `apple_chain_blocking` 一致：完整翻譯走 MT。
     if base_lang(src) == base_lang(tgt) {
-        return Preview::NoFastMode;
+        return Preview::Unavailable(ProviderError::Unsupported);
     }
     if let Err(e) = backend.ready(engine, src, tgt) {
         log::info!("preview: apple-translation unavailable: {}", e.log_code());
@@ -1722,9 +1723,9 @@ mod tests {
             assert!(matches!(preview(&f, "en"), Preview::Unavailable(ref got) if std::mem::discriminant(got) == std::mem::discriminant(&e)));
             assert!(f.ran.lock().unwrap().is_empty(), "沒有 Apple Translation 也不改跑模型");
         }
-        // 同一種語言：不預覽
+        // 同一種語言：當作 Apple Translation 不可用（完整翻譯同樣讓給 MT），也不跑任何 Apple 引擎
         let f = fake(OK, OK);
-        assert!(matches!(preview(&f, "zh"), Preview::NoFastMode));
+        assert!(matches!(preview(&f, "zh"), Preview::Unavailable(ProviderError::Unsupported)));
         assert!(f.ran.lock().unwrap().is_empty());
     }
 
@@ -1744,6 +1745,20 @@ mod tests {
             assert_eq!(preview_next(&u, Auto, false), PreviewNext::NoPreview);
             assert_eq!(preview_next(&u, Apple, true), PreviewNext::NoPreview, "鎖定 Apple 不送 MT");
         }
+    }
+
+    #[test]
+    fn same_language_preview_uses_mt_only_like_the_full_translation() {
+        // Kim 2026-12-14：同語言（固定目標繁中、原文中文）完整翻譯本來就走 MT
+        let f = fake(OK, OK);
+        let p = preview(&f, "zh");
+        assert_eq!(preview_next(&p, EnginePref::Auto, true), PreviewNext::Mt, "自動＋有 key → MT");
+        assert_eq!(preview_next(&p, EnginePref::Auto, false), PreviewNext::NoPreview, "自動＋沒 key → 不預覽");
+        assert_eq!(preview_next(&p, EnginePref::Apple, true), PreviewNext::NoPreview, "鎖定 Apple → 不送 MT");
+        // 完整翻譯也是同樣讓給 MT（與預覽一致）
+        let mut attempts = Vec::new();
+        assert!(apple_chain_blocking(&f, "zh", "zh-TW", "今天開會", true, &mut attempts).is_none());
+        assert!(f.ran.lock().unwrap().is_empty());
     }
 
     #[test]
