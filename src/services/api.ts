@@ -35,6 +35,8 @@ export type WbTranslation =
       target_lang: string;
       origin: Origin;
       engine: string;
+      // 這就是最終結果（後端判斷，issues #29）：預覽時代表完整翻譯也只會得到同一個結果。
+      final: boolean;
     }
   | { kind: "secret" }
   | { kind: "empty" }

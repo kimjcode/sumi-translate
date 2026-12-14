@@ -18,9 +18,10 @@ import DictionaryCard, { DictCardState } from "./DictionaryCard";
 import { insertAtSelection, wordAtCaret, sentenceAtCaret } from "./caretText";
 import { truncationNote } from "../components/truncation";
 import {
-  AI_IDLE_MS,
+  createRetranslateScheduler,
   PREVIEW_DEBOUNCE_MS,
   previewIsFinal,
+  RetranslateScheduler,
   shouldApply,
   shouldAutoTranslate,
   WbMode,
@@ -57,8 +58,8 @@ export default function Workbench() {
 
   const rootRef = useRef<HTMLDivElement>(null);
   const originalRef = useRef<HTMLTextAreaElement>(null);
-  const previewTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const aiTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // 預覽／完整翻譯排程（issues #29）；在 retranslate 定義後建立。
+  const schedulerRef = useRef<RetranslateScheduler | null>(null);
   // 編輯版本號：每次改原文 +1；回來的結果版本不是最新就丟掉（重新打字時作廢進行中的 AI 請求）。
   const rev = useRef(0);
   const fullShownRev = useRef<number | null>(null);
@@ -85,8 +86,7 @@ export default function Workbench() {
     setOverride(null); // 帶入新原文／重開 → 回到自動判斷（D6 修訂）
     overrideRef.current = null;
     rev.current += 1; // 作廢上一次內容的重翻
-    clearTimeout(previewTimer.current);
-    clearTimeout(aiTimer.current);
+    schedulerRef.current?.cancel();
     setStatus("");
     setCard(null); // 清掉上一次殘留的單字卡
     defSeq.current = 0; // 作廢上一次的串流
@@ -181,16 +181,16 @@ export default function Workbench() {
     };
   }, []);
 
+  // 回傳結果，讓排程器依預覽是不是最終結果決定要不要送完整翻譯。
   const retranslate = useCallback(
-    (text: string, mode: WbMode) => {
+    (text: string, mode: WbMode): Promise<WbTranslation> => {
       const myRev = rev.current;
       if (mode === "full") setStatus("AI 翻譯中…");
-      api.workbenchTranslate(text, mode, overrideRef.current).then((res: WbTranslation) => {
-        if (!shouldApply(mode, myRev, rev.current, fullShownRev.current)) return;
+      return api.workbenchTranslate(text, mode, overrideRef.current).then((res: WbTranslation) => {
+        if (!shouldApply(mode, myRev, rev.current, fullShownRev.current)) return res;
         if (mode === "full") fullShownRev.current = myRev;
-        // 預覽已是最終結果（MT 回傳、超過上限、機密、空白）：取消停頓後的完整翻譯。
+        // 預覽已是最終結果（後端 final、超過上限、機密、空白）：不標「· 預覽」，排程器也不再送完整翻譯。
         const final = mode === "preview" && previewIsFinal(res);
-        if (final) clearTimeout(aiTimer.current);
         switch (res.kind) {
           case "ok":
             setTranslated(res.translated);
@@ -223,18 +223,26 @@ export default function Workbench() {
             if (mode === "full") setStatus(res.message);
             break;
         }
+        return res;
       });
     },
     [],
   );
 
-  // 排程重翻：先快速預覽，停頓較久再跑 AI。版本號 +1 讓進行中的舊請求作廢。
+  if (schedulerRef.current === null) {
+    schedulerRef.current = createRetranslateScheduler({
+      sendPreview: (text) => retranslate(text, "preview").then(previewIsFinal),
+      sendFull: (text) => {
+        retranslate(text, "full");
+      },
+    });
+  }
+  const scheduler = schedulerRef.current;
+
+  // 排程重翻：先快速預覽，停頓較久再視預覽結果跑 AI。版本號 +1 讓進行中的舊請求作廢。
   const scheduleRetranslate = (value: string, previewDelay: number) => {
     rev.current += 1;
-    clearTimeout(previewTimer.current);
-    clearTimeout(aiTimer.current);
-    previewTimer.current = setTimeout(() => retranslate(value, "preview"), previewDelay);
-    aiTimer.current = setTimeout(() => retranslate(value, "full"), AI_IDLE_MS);
+    scheduler.schedule(value, previewDelay);
   };
 
   const onOriginalChange = (value: string) => {
@@ -290,10 +298,8 @@ export default function Workbench() {
   // 手動「AI 翻譯」：不等停頓，直接跑完整路由。
   const onAiNow = () => {
     if (!original.trim()) return;
-    clearTimeout(aiTimer.current);
-    clearTimeout(previewTimer.current);
     rev.current += 1;
-    retranslate(original, "full");
+    scheduler.fullNow(original); // 也中斷「等預覽回來」的等待
   };
 
   // 點選原文一個字 → 詞形還原 → 查 session 快取 → 命中即回；未命中才查 ECDICT / Gemini。

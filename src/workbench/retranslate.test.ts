@@ -1,6 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WbTranslation } from "../services/api";
-import { AI_IDLE_MS, PREVIEW_DEBOUNCE_MS, previewIsFinal, shouldApply, shouldAutoTranslate } from "./retranslate";
+import {
+  AI_IDLE_MS,
+  createRetranslateScheduler,
+  PREVIEW_DEBOUNCE_MS,
+  previewIsFinal,
+  shouldApply,
+  shouldAutoTranslate,
+} from "./retranslate";
 
 describe("shouldApply", () => {
   it("最新版本的預覽與完整譯文都顯示", () => {
@@ -28,7 +35,7 @@ describe("shouldApply", () => {
   });
 });
 
-const ok = (origin: "ai" | "ai_unverified" | "apple" | "mt"): WbTranslation => ({
+const ok = (origin: "ai" | "ai_unverified" | "apple" | "mt", final: boolean): WbTranslation => ({
   kind: "ok",
   translated: "x",
   detected_source: "en",
@@ -36,15 +43,17 @@ const ok = (origin: "ai" | "ai_unverified" | "apple" | "mt"): WbTranslation => (
   target_lang: "zh-TW",
   origin,
   engine: origin === "mt" ? "Google" : "Apple 翻譯",
+  final,
 });
 
 describe("previewIsFinal", () => {
-  it("預覽已由 MT 回傳：取消完整翻譯（不會再打一次同一個 MT）", () => {
-    expect(previewIsFinal(ok("mt"))).toBe(true);
+  it("譯文看後端的 final：MT 預覽、長文翻繁中的快速模式 → 取消完整翻譯", () => {
+    expect(previewIsFinal(ok("mt", true))).toBe(true);
+    expect(previewIsFinal(ok("apple", true))).toBe(true);
   });
 
-  it("Apple 快速模式預覽：完整翻譯照跑（還要跑 AI＋比對）", () => {
-    expect(previewIsFinal(ok("apple"))).toBe(false);
+  it("一般長度的 Apple 快速模式預覽：完整翻譯照跑（還要跑 AI＋比對）", () => {
+    expect(previewIsFinal(ok("apple", false))).toBe(false);
   });
 
   it("超過本機長文上限、機密、空白：完整翻譯也是同樣結果，取消", () => {
@@ -73,5 +82,112 @@ describe("shouldAutoTranslate", () => {
     expect(shouldAutoTranslate({ original: "Hello", translated: "你好" })).toBe(false);
     expect(shouldAutoTranslate({ original: "", translated: "" })).toBe(false);
     expect(shouldAutoTranslate({ original: "  \n", translated: "" })).toBe(false);
+  });
+});
+
+describe("createRetranslateScheduler（issues #29）", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // 預覽在 delayMs 後回來，回傳 isFinal（或 "reject" 表示呼叫失敗）。
+  function setup(replies: { delayMs: number; result: boolean | "reject" }[]) {
+    const previews: string[] = [];
+    const fulls: string[] = [];
+    let i = 0;
+    const s = createRetranslateScheduler({
+      sendPreview: (text) => {
+        previews.push(text);
+        const r = replies[i++] ?? { delayMs: 0, result: false };
+        return new Promise<boolean>((resolve, reject) =>
+          setTimeout(() => (r.result === "reject" ? reject(new Error("x")) : resolve(r.result)), r.delayMs),
+        );
+      },
+      sendFull: (text) => {
+        fulls.push(text);
+      },
+    });
+    return { s, previews, fulls };
+  }
+
+  it("① 預覽 0.4 秒就回來、是最終結果 → 1.5 秒時不送完整翻譯", async () => {
+    const { s, previews, fulls } = setup([{ delayMs: 50, result: true }]);
+    s.schedule("A", PREVIEW_DEBOUNCE_MS);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(previews).toEqual(["A"]);
+    expect(fulls).toEqual([]);
+  });
+
+  it("② 預覽 2 秒才回來（超過 1.5 秒）、是最終結果 → 完整翻譯一次都沒送", async () => {
+    const { s, fulls } = setup([{ delayMs: 1_600, result: true }]);
+    s.schedule("A", PREVIEW_DEBOUNCE_MS);
+    await vi.advanceTimersByTimeAsync(AI_IDLE_MS);
+    expect(fulls).toEqual([]); // 到期時預覽還在飛：等
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(fulls).toEqual([]);
+  });
+
+  it("③ 預覽很慢、不是最終結果 → 預覽回來後立刻送完整翻譯，只送一次", async () => {
+    const { s, fulls } = setup([{ delayMs: 1_600, result: false }]);
+    s.schedule("A", PREVIEW_DEBOUNCE_MS);
+    await vi.advanceTimersByTimeAsync(AI_IDLE_MS);
+    expect(fulls).toEqual([]);
+    await vi.advanceTimersByTimeAsync(PREVIEW_DEBOUNCE_MS + 1_600 - AI_IDLE_MS); // 預覽剛回來
+    expect(fulls).toEqual(["A"]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(fulls).toEqual(["A"]);
+  });
+
+  it("預覽快、不是最終結果 → 照常在 1.5 秒送完整翻譯一次", async () => {
+    const { s, fulls } = setup([{ delayMs: 100, result: false }]);
+    s.schedule("A", PREVIEW_DEBOUNCE_MS);
+    await vi.advanceTimersByTimeAsync(AI_IDLE_MS - 1);
+    expect(fulls).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fulls).toEqual(["A"]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(fulls).toEqual(["A"]);
+  });
+
+  it("等待中預覽失敗（呼叫被拒）→ 立刻送完整翻譯，不再等 1.5 秒", async () => {
+    const { s, fulls } = setup([{ delayMs: 2_000, result: "reject" }]);
+    s.schedule("A", PREVIEW_DEBOUNCE_MS);
+    await vi.advanceTimersByTimeAsync(PREVIEW_DEBOUNCE_MS + 2_000);
+    expect(fulls).toEqual(["A"]);
+  });
+
+  it("④ 等待期間使用者又打字 → 舊的等待作廢，只照新版本走", async () => {
+    const { s, previews, fulls } = setup([
+      { delayMs: 2_000, result: false },
+      { delayMs: 100, result: false },
+    ]);
+    s.schedule("A", PREVIEW_DEBOUNCE_MS);
+    await vi.advanceTimersByTimeAsync(1_700); // A 的 1.5 秒已到、正在等預覽
+    s.schedule("AB", PREVIEW_DEBOUNCE_MS);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(previews).toEqual(["A", "AB"]);
+    expect(fulls).toEqual(["AB"]); // A 的預覽晚回來也不觸發完整翻譯
+  });
+
+  it("等待中手動按「AI 翻譯」→ 中斷等待直接送；預覽晚回來也不再送第二次", async () => {
+    const { s, fulls } = setup([{ delayMs: 2_000, result: false }]);
+    s.schedule("A", PREVIEW_DEBOUNCE_MS);
+    await vi.advanceTimersByTimeAsync(1_700);
+    s.fullNow("A");
+    expect(fulls).toEqual(["A"]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(fulls).toEqual(["A"]);
+  });
+
+  it("cancel（帶入新內容）→ 計時與等待都作廢", async () => {
+    const { s, previews, fulls } = setup([]);
+    s.schedule("A", PREVIEW_DEBOUNCE_MS);
+    s.cancel();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(previews).toEqual([]);
+    expect(fulls).toEqual([]);
   });
 });

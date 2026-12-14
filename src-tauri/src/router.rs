@@ -464,6 +464,27 @@ fn long_text_low_latency(
     backend.run_at(Strategy::HighFidelity, src, tgt, text)
 }
 
+/// 裝置端模型這次能不能用：可用狀態＋長文上限。
+/// 計畫 1.7b：長文改走 Apple Translation（上限依翻譯方向，見 `fm_max_chars`；逾時的生成
+/// 還會在背景拖慢下一次）。Apple Translation 不能用時也不送模型（外部審閱第 8 條，Kim 2026-12-14）：
+/// 自動＋有 key 走 MT，沒有 key 由 `pick_error` 說原因與解法（缺語言包→下載、舊系統→填 key）。
+fn fm_ready(backend: &impl AppleBackend, src: &str, tgt: &str, text: &str) -> Result<(), ProviderError> {
+    backend.ready(Engine::AppleFm, src, tgt).and_then(|()| {
+        if text.chars().count() > fm_max_chars(src, tgt) {
+            Err(ProviderError::Unavailable("too_long"))
+        } else {
+            Ok(())
+        }
+    })
+}
+
+/// 長文跳過 AI 且目標繁中：完整翻譯只跑 lowLatency（Kim 2026-12-14，見 `long_text_low_latency`），
+/// 與 Workbench 預覽是同一種呼叫。目標英文等其他語言的長文、以及模型因其他原因不能用時，維持 highFidelity。
+fn long_to_hant(fm_ready: &Result<(), ProviderError>, tgt: &str) -> bool {
+    matches!(fm_ready, Err(ProviderError::Unavailable("too_long")))
+        && providers::apple_translation::apple_code(tgt) == "zh-Hant"
+}
+
 /// Apple 兩層（阻塞，在 blocking 執行緒跑：Apple Translation 不可在主執行緒同步等）。
 /// 成功回 (引擎, 譯文)；每層沒成功都記進 attempts。
 ///
@@ -490,21 +511,10 @@ fn apple_chain_blocking(
         return None;
     }
     let at_ready = backend.ready(Engine::AppleTranslation, src, tgt);
-    let fm_ready = backend.ready(Engine::AppleFm, src, tgt).and_then(|()| {
-        // 計畫 1.7b：長文改走 Apple Translation（上限依翻譯方向，見 `fm_max_chars`；逾時的生成
-        // 還會在背景拖慢下一次）。Apple Translation 不能用時也不送模型（外部審閱第 8 條，Kim 2026-12-14）：
-        // 自動＋有 key 走 MT，沒有 key 由 `pick_error` 說原因與解法（缺語言包→下載、舊系統→填 key）。
-        if text.chars().count() > fm_max_chars(src, tgt) {
-            Err(ProviderError::Unavailable("too_long"))
-        } else {
-            Ok(())
-        }
-    });
+    let fm_ready = fm_ready(backend, src, tgt, text);
+    // 長文跳過 AI 且目標繁中：顯示 lowLatency（見 `long_to_hant`）；其他情況維持 highFidelity。
+    let long_to_hant = long_to_hant(&fm_ready, tgt);
     if let Err(error) = fm_ready {
-        // 長文跳過 AI 且目標繁中：顯示 lowLatency（Kim 2026-12-14，見 `long_text_low_latency`）。
-        // 目標英文等其他語言的長文、以及模型因其他原因不能用時，維持 highFidelity。
-        let long_to_hant = matches!(error, ProviderError::Unavailable("too_long"))
-            && providers::apple_translation::apple_code(tgt) == "zh-Hant";
         attempts.push(skipped(Engine::AppleFm, error));
         return try_engine(Engine::AppleTranslation, at_ready, attempts, || {
             if long_to_hant {
@@ -751,7 +761,8 @@ pub async fn apple_translation_only(src: &str, tgt: &str, text: &str) -> Result<
 /// 預覽的 Apple Translation 結果（三態；外部審閱第 1 條，Kim 2026-12-14）。
 #[derive(Debug)]
 enum Preview {
-    Shown(providers::Translation),
+    /// `is_final`：完整翻譯也只會跑同一個快速模式（長文翻繁中，見 `long_to_hant`），預覽就是最終結果。
+    Shown { tr: providers::Translation, is_final: bool },
     /// Apple Translation 可用，只是這次沒有快速模式（不支援、已記住不支援、逾時）：
     /// 完整翻譯仍走本機，所以不預覽、也不送 MT。
     NoFastMode,
@@ -781,7 +792,8 @@ fn preview_blocking(backend: &impl AppleBackend, src: &str, tgt: &str, text: &st
     match r {
         Ok(tr) => {
             log::info!("preview: lowLatency ok in {ms}ms");
-            Preview::Shown(tr)
+            let is_final = long_to_hant(&fm_ready(backend, src, tgt, text), tgt);
+            Preview::Shown { tr, is_final }
         }
         Err(e) => {
             log::info!("preview: lowLatency failed: {} after {ms}ms; no preview", e.log_code());
@@ -810,9 +822,21 @@ fn preview_next(outcome: &Preview, pref: EnginePref, has_mt_key: bool) -> Previe
     }
 }
 
+/// 預覽結果是不是最終結果（issues #29）：完整翻譯也只會得到同一個結果時，Workbench 就不再送完整翻譯。
+/// 本機優先：MT 回傳（完整翻譯也只會打同一個 MT），或 Apple 快速模式且完整翻譯也只跑快速模式。
+/// 雲端優先（計畫 2.1）接上時在這裡加分支。
+fn preview_final(origin: Origin, same_as_full: bool) -> bool {
+    match origin {
+        Origin::Mt => true,
+        Origin::Apple => same_as_full,
+        Origin::Ai | Origin::AiUnverified => false,
+    }
+}
+
 /// Workbench 打字預覽入口：Apple Translation 快速模式；完整翻譯本來就會走 MT 時才用 MT。
 /// 不跑裝置端模型、不送 highFidelity。先判斷長度與方向：超過本機長文上限又不能送 MT 時直接回提示，不先閃出預覽。
 /// 手動指定 MT 只走 MT；手動鎖定 Apple 不送 MT。
+/// 回傳 (結果, 是否為最終結果)；最終結果見 `preview_final`。
 pub async fn translate_preview(
     settings: &Settings,
     pref: EnginePref,
@@ -820,7 +844,7 @@ pub async fn translate_preview(
     api_key: Option<&str>,
     client: &reqwest::Client,
     text: &str,
-) -> Result<Routed, RouteError> {
+) -> Result<(Routed, bool), RouteError> {
     let src = detect_source(text);
     let tgt = resolve_direction(settings, &src);
     let mut attempts = Vec::new();
@@ -835,7 +859,9 @@ pub async fn translate_preview(
                 .unwrap_or(Preview::NoFastMode);
             let next = preview_next(&outcome, pref, api_key.is_some());
             match outcome {
-                Preview::Shown(tr) => return Ok(routed_from(Hit::apple(tr), src, tgt)),
+                Preview::Shown { tr, is_final } => {
+                    return Ok((routed_from(Hit::apple(tr), src, tgt), preview_final(Origin::Apple, is_final)))
+                }
                 Preview::Unavailable(error) => {
                     attempts.push(Attempt { engine: Engine::AppleTranslation, error, ran: false })
                 }
@@ -850,7 +876,10 @@ pub async fn translate_preview(
         }
     }
     match try_mt(provider, api_key, client, text, &src, &tgt).await {
-        Ok(routed) => Ok(routed),
+        Ok(routed) => {
+            let is_final = preview_final(routed.origin, false);
+            Ok((routed, is_final))
+        }
         Err(attempt) => {
             attempts.push(attempt);
             Err(pick_error(attempts).expect("MT attempt always recorded"))
@@ -1706,7 +1735,7 @@ mod tests {
 
     fn shown(p: &Preview) -> Option<&str> {
         match p {
-            Preview::Shown(tr) => Some(tr.text.as_str()),
+            Preview::Shown { tr, .. } => Some(tr.text.as_str()),
             _ => None,
         }
     }
@@ -1755,6 +1784,53 @@ mod tests {
         let hit = apple_chain_blocking(&f, "zh", "en", &text, false, &mut attempts).map(|h| h.tr.text);
         assert_eq!(hit.as_deref(), Some("High fidelity."));
         assert_eq!(f.at_runs(), vec![Strategy::HighFidelity]);
+    }
+
+    fn final_flag(p: &Preview) -> Option<bool> {
+        match p {
+            Preview::Shown { is_final, .. } => Some(*is_final),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn long_text_to_hant_preview_is_final() {
+        // issues #29：英翻繁中超過 AI 上限，完整翻譯也只跑同一個快速模式 → 預覽就是最終結果
+        let f = with_ll(fake(OK, (Ok(()), Ok(HF))), Ok(LL));
+        let long = "a".repeat(fm_max_chars("en", "zh-TW") + 1);
+        assert_eq!(final_flag(&preview_blocking(&f, "en", "zh-TW", &long)), Some(true));
+        // 同一段的完整翻譯確實只跑 lowLatency、得到同一份譯文
+        f.ran.lock().unwrap().clear();
+        let mut attempts = Vec::new();
+        let hit = apple_chain_blocking(&f, "en", "zh-TW", &long, true, &mut attempts).map(|h| h.tr.text);
+        assert_eq!(hit.as_deref(), Some(LL));
+        assert_eq!(f.at_runs(), vec![Strategy::LowLatency]);
+    }
+
+    #[test]
+    fn preview_is_not_final_when_the_full_translation_differs() {
+        let f = with_ll(fake(OK, (Ok(()), Ok(HF))), Ok(LL));
+        // 一般長度：完整翻譯還要跑 AI＋比對
+        assert_eq!(final_flag(&preview(&f, "en")), Some(false));
+        let at_limit = "a".repeat(fm_max_chars("en", "zh-TW"));
+        assert_eq!(final_flag(&preview_blocking(&f, "en", "zh-TW", &at_limit)), Some(false));
+        // 中日韓→英文 301–500 字：完整翻譯走 highFidelity
+        let mid = "字".repeat(400);
+        assert_eq!(final_flag(&preview_blocking(&f, "zh", "en", &mid)), Some(false));
+        // 模型不能用（沒開 Apple Intelligence）：長文完整翻譯走 highFidelity，跟預覽不同
+        let f = with_ll(fake((Err(ProviderError::Unsupported), Ok("x")), (Ok(()), Ok(HF))), Ok(LL));
+        let long = "a".repeat(fm_max_chars("en", "zh-TW") + 1);
+        assert_eq!(final_flag(&preview_blocking(&f, "en", "zh-TW", &long)), Some(false));
+    }
+
+    #[test]
+    fn mt_preview_is_final() {
+        // MT 預覽：完整翻譯也只會打同一個 MT
+        assert!(preview_final(Origin::Mt, false));
+        assert!(preview_final(Origin::Apple, true));
+        assert!(!preview_final(Origin::Apple, false));
+        assert!(!preview_final(Origin::Ai, true));
+        assert!(!preview_final(Origin::AiUnverified, true));
     }
 
     #[test]

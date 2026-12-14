@@ -27,8 +27,8 @@ export function shouldApply(
 }
 
 /**
- * 預覽回來後，停頓 1.5 秒的完整翻譯還要不要跑（外部審閱第 1 補充、第 2 條，Kim 2026-12-14）。
- * - 預覽已由 MT 回傳：完整翻譯也只會打同一個 MT（舊系統、缺語言包、中日韓→拉丁語系 >500 字＋有 key、手動 MT）
+ * 預覽回來後，停頓 1.5 秒的完整翻譯還要不要跑（外部審閱第 1 補充、第 2 條，Kim 2026-12-14；issues #29）。
+ * - 譯文：看後端的 `final`（MT 回傳、或長文翻繁中時完整翻譯也只跑同一個快速模式）
  *   → 這就是最終結果，取消完整翻譯，也不標「· 預覽」。
  * - 超過本機長文上限／機密／空白：完整翻譯也是同樣結果 → 取消。
  * 手動按「AI 翻譯」不受影響（它自己會跑完整翻譯）。
@@ -36,7 +36,7 @@ export function shouldApply(
 export function previewIsFinal(res: WbTranslation): boolean {
   switch (res.kind) {
     case "ok":
-      return res.origin === "mt";
+      return res.final;
     case "too_long":
     case "secret":
     case "empty":
@@ -44,6 +44,68 @@ export function previewIsFinal(res: WbTranslation): boolean {
     default:
       return false;
   }
+}
+
+export interface RetranslateScheduler {
+  /** 原文改了：作廢進行中的排程，previewDelay 後送預覽、AI_IDLE_MS 後視預覽結果送完整翻譯。 */
+  schedule(text: string, previewDelay: number): void;
+  /** 手動「AI 翻譯」：中斷計時與等待，直接送完整翻譯。 */
+  fullNow(text: string): void;
+  /** 作廢進行中的排程（帶入新內容時）。 */
+  cancel(): void;
+}
+
+/**
+ * 預覽／完整翻譯排程器（issues #29）：完整翻譯不和預覽賽跑。
+ * - 1.5 秒到期時同版本的預覽已回來：最終結果 → 不送；不是 → 送。
+ * - 1.5 秒到期時預覽還在飛：等它回來再決定。回來是最終結果 → 不送；失敗／過時／不是最終 → **立刻**送
+ *   （不再等 1.5 秒）。所以同一段文字最多送 MT 一次，後端也不會因完整翻譯先送出而把預覽標成過時。
+ * - 再次編輯或手動「AI 翻譯」：舊的計時與等待一律作廢。
+ * `sendPreview` 回傳「預覽是不是最終結果」；rejected 視同不是。
+ */
+export function createRetranslateScheduler(deps: {
+  sendPreview: (text: string) => Promise<boolean>;
+  sendFull: (text: string) => void;
+}): RetranslateScheduler {
+  let gen = 0;
+  let previewTimer: ReturnType<typeof setTimeout> | undefined;
+  let fullTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const reset = () => {
+    gen += 1;
+    clearTimeout(previewTimer);
+    clearTimeout(fullTimer);
+  };
+
+  return {
+    schedule(text, previewDelay) {
+      reset();
+      const myGen = gen;
+      // 這一版預覽的狀態：pending＝還沒送或還在飛；final＝回來且是最終結果；done＝回來但不是。
+      let preview: "pending" | "final" | "done" = "pending";
+      let fullDue = false;
+      previewTimer = setTimeout(() => {
+        deps
+          .sendPreview(text)
+          .catch(() => false)
+          .then((isFinal) => {
+            if (gen !== myGen) return;
+            preview = isFinal ? "final" : "done";
+            if (fullDue && !isFinal) deps.sendFull(text);
+          });
+      }, previewDelay);
+      fullTimer = setTimeout(() => {
+        if (gen !== myGen) return;
+        if (preview === "pending") fullDue = true; // 等預覽回來再決定
+        else if (preview === "done") deps.sendFull(text);
+      }, AI_IDLE_MS);
+    },
+    fullNow(text) {
+      reset();
+      deps.sendFull(text);
+    },
+    cancel: reset,
+  };
 }
 
 /**

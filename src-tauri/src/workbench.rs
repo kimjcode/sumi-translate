@@ -90,6 +90,10 @@ pub enum WbTranslation {
         /// 譯文來源與引擎名稱（工具列標示用）。
         origin: crate::router::Origin,
         engine: String,
+        /// 這就是最終結果（issues #29）：預覽時，完整翻譯也只會得到同一個結果 → 前端不再送完整翻譯。
+        /// 完整翻譯一律 true。判斷在路由層（`router::translate_preview`）。
+        #[serde(rename = "final")]
+        is_final: bool,
     },
     /// 疑似機密 → 不送出（沿用 P0 過濾層紅線）。
     Secret,
@@ -263,10 +267,11 @@ async fn run_mt(
                 &text,
             )
             .await
+            .map(|routed| (routed, true))
         }
     };
     match routed {
-        Ok(routed) => {
+        Ok((routed, is_final)) => {
             log::info!(
                 "workbench {mode:?} re-translated {} chars via {} → {}",
                 text.chars().count(),
@@ -280,6 +285,7 @@ async fn run_mt(
                 target_lang: routed.target_lang,
                 origin: routed.origin,
                 engine: routed.engine,
+                is_final,
             }
         }
         Err(e) => {
