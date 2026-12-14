@@ -192,6 +192,11 @@ fn burst(n: usize, out: &str) {
     write_jsonl(out, &rows);
 }
 
+/// 牆上時鐘毫秒（對齊兩個行程的時間線用）。
+fn wall_ms() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
+}
+
 /// 短句探針（公開自擬）：(來源, 目標, 原文)。
 const PROBE_EN: &str = "Please send me the meeting notes before Friday afternoon.";
 
@@ -230,6 +235,7 @@ fn contention(samples: &str, id: &str, cut: u64, out: &str) {
     let long_text = s.text.clone();
     let long = std::thread::spawn(move || at_once(Strategy::HighFidelity, &long_src, &long_tgt, &long_text, 60_000));
     std::thread::sleep(std::time::Duration::from_millis(cut));
+    eprintln!("[start] wall={}", wall_ms() - t0.elapsed().as_millis());
     eprintln!("[cut] {}ms：模擬 Sumi 逾時不等", t0.elapsed().as_millis());
     let mut done_at: Option<u128> = None;
     let mut after = 0;
@@ -257,6 +263,7 @@ fn contention(samples: &str, id: &str, cut: u64, out: &str) {
         }
     }
     let (st, ms) = long.join().unwrap();
+    eprintln!("[long] start_wall={}", wall_ms() - t0.elapsed().as_millis());
     eprintln!("[long] {id} {src}->{tgt} {} chars highFidelity {st} {ms}ms", s.text.chars().count());
     rows.push(json!({"phase": "long", "id": id, "src": src, "tgt": tgt, "chars": s.text.chars().count(), "status": st, "ms": ms, "fresh_pair": fresh}));
     write_jsonl(out, &rows);
@@ -269,7 +276,7 @@ fn probe(n: usize, out: &str) {
     for i in 0..n {
         let at = t0.elapsed().as_millis();
         let (st, ms) = at_once(Strategy::LowLatency, "en", "zh-TW", PROBE_EN, 4_000);
-        eprintln!("[xproc {}] t={at}ms {st} {ms}ms", i + 1);
+        eprintln!("[xproc {}] wall={} {st} {ms}ms", i + 1, wall_ms() - ms);
         rows.push(json!({"i": i + 1, "t_ms": at, "status": st, "ms": ms}));
         std::thread::sleep(std::time::Duration::from_millis(1_000));
     }

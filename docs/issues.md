@@ -164,16 +164,21 @@
 ### 24. 長文改走 Apple Translation 後仍逾時，且拖慢下一則
 - **症狀**：實機評估（2026-12-14，M4、接電源）中，超過 AI 長文上限、改走 Apple Translation（highFidelity）的長文有 4 則逾時，沒 MT key 時使用者只看到錯誤：中→英 989 字（上限 7.95 秒）、1,035 字（8.2 秒），中→英與英→繁中各一則 2,000 字（10 秒）。英→繁中 1,083／1,660／2,000 字分別花 4.7／6.1／7.5 秒，都在時限內。逾時後緊接的 2 則短文（112–173 字）lowLatency 也 4 秒逾時，其中 1 則因此沒有參照、顯示成「AI 譯文（未經比對）」；第 3 則恢復正常。用電池那輪結果相同，與睡眠無關。
 - **懷疑**：Apple Translation 逾時是 `engine_timeout`（3 秒＋每字 5 ms，最少 4 秒、最多 10 秒）對中→英太緊：實測中→英 highFidelity 約每字 12 ms（304 字 3.8 秒）。逾時只是 Sumi 不再等，系統仍在背景翻完那段長文，後面的請求排在它後面。
-- **根因**（2026-12-14 先讀程式分析，實機重現待做）：
-  - **系統排隊（可能，目前唯一符合時間線的解釋）**：時間線大致吻合。989 字與 2,000 字兩段長文（中→英約每字 12 ms，實際約需 12 秒與 24 秒）都還在背景翻，後面的短文就排在後面。這兩則短文用的是另一個語言對、另一種策略，也就是另一個 session。
-  - **Sumi 自己卡住（程式上不可能）**：
-    - Swift 端逾時確實沒有取消 Task（`Task.detached` 沒留 handle）。但 session 依（策略, 來源, 目標）分開快取：卡住的是「highFidelity 中→英」，短文用「lowLatency／highFidelity 英→繁中」，不共用。
-    - `SessionCache` actor 裡沒有 `await`，只在取 session 的瞬間佔用，翻譯期間不持有。
-    - `await session.translate` 不佔住執行緒。
-  - **其他（排除）**：
-    - Rust 端每次呼叫各自建 channel、用 `recv_timeout` 等，沒有共用 worker 執行緒或鎖。
-    - `FM_BUSY` 只管裝置端模型，而且這兩則的模型都正常回來（1.4–1.7 秒）。
-  - 實機重現（`live_eval contention`／`probe`）待主控通知再跑。
+- **根因**：**系統的 Apple Translation 服務一次只處理一個請求，跨 session、跨策略、跨語言對、跨行程都排在同一條隊伍**。Sumi 逾時只是不再等，系統仍把那段長文翻完；在那之前任何短文都排在它後面。
+  - 實機重現（2026-12-14，M4、接電源、caffeinate；`live_eval contention`／`probe`）：一段 2,050 字中文 highFidelity 翻英文在背景跑，實際 20.7 秒翻完（約每字 10 ms）。第 10 秒模擬 Sumi 逾時後送短句探針（各 4 秒時限）：
+    - 長文進行中逾時的探針：
+      - ① 已快取 session 的 lowLatency
+      - ② 全新 session（沒用過的 en→ja）
+      - ④ 另一個獨立行程的 lowLatency（連續 4 次）
+    - 長文翻完前約 0.2–0.6 秒送出、排在它後面的 ③ highFidelity、④ 都在長文翻完約 1.4 秒後回來（耗時 1.6–1.9 秒）。
+    - 長文翻完後 ①②④ 立刻恢復（23–263 ms）。恢復時間＝長文實際翻完的時間。
+  - 程式分析排除 Sumi 自己卡住：
+    - session 依（策略, 來源, 目標）分開快取。
+    - `SessionCache` actor 不跨 `await`。
+    - Rust 端每次呼叫各自 `recv_timeout`，沒有共用執行緒或鎖。
+    - `FM_BUSY` 只管模型。
+    - Swift 端逾時確實沒取消 Task；系統會不會因取消而停下沒測。
+  - 推論：其他 App 同時使用系統翻譯（例如 Safari 翻譯網頁）一樣會讓 Sumi 排隊。
 - **修法**：待 Kim 決定（例如依方向放寬 Apple Translation 時限，或只放寬上限）。
 - **狀態**：Open
 
