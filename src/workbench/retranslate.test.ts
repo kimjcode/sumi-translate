@@ -7,6 +7,7 @@ import {
   previewIsFinal,
   shouldApply,
   shouldAutoTranslate,
+  sourceFromInput,
 } from "./retranslate";
 
 describe("shouldApply", () => {
@@ -189,5 +190,21 @@ describe("createRetranslateScheduler（issues #29）", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(previews).toEqual([]);
     expect(fulls).toEqual([]);
+  });
+});
+
+describe("sourceFromInput（10.3.2）", () => {
+  const input = { original: "Hello", translated: "你好", target_lang: "zh-TW", origin: "ai" as const, engine: "Apple AI" };
+  it("Glance 帶來譯文與來源：照樣標示，不加「· 預覽」", () => {
+    expect(sourceFromInput(input)).toEqual({ origin: "ai", engine: "Apple AI", preview: false });
+    expect(sourceFromInput({ ...input, origin: "mt", engine: "Google" })).toEqual({
+      origin: "mt",
+      engine: "Google",
+      preview: false,
+    });
+  });
+  it("翻譯中／失敗時展開、空白 Workbench：不標示", () => {
+    expect(sourceFromInput({ ...input, translated: "", origin: null, engine: "" })).toBeNull();
+    expect(sourceFromInput({ original: "", translated: "", target_lang: "zh-TW", origin: null, engine: "" })).toBeNull();
   });
 });

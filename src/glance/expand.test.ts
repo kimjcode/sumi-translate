@@ -16,13 +16,30 @@ describe("expandPayload", () => {
         source_lang: "en",
         pack_missing: false,
       }),
-    ).toEqual({ original: "Hello", translated: "你好", targetLang: "zh-TW" });
+    ).toEqual({ original: "Hello", translated: "你好", targetLang: "zh-TW", origin: "apple", engine: "Apple 翻譯" });
+  });
+
+  it("有結果：帶來源與引擎（10.3.2，例如 Google）", () => {
+    const p = expandPayload({
+      kind: "result",
+      original: "你好",
+      translated: "Hello",
+      detected_source: "zh",
+      truncated: false,
+      target_lang: "en",
+      provider: "Google",
+      origin: "mt",
+      source_lang: "zh",
+      pack_missing: false,
+    });
+    expect(p?.origin).toBe("mt");
+    expect(p?.engine).toBe("Google");
   });
 
   it("翻譯中也能展開：帶原文、譯文空白（Workbench 自己翻）", () => {
     expect(
       expandPayload({ kind: "loading", original: "Hello", truncated: false, target_lang: "zh-TW", provider: "" }),
-    ).toEqual({ original: "Hello", translated: "", targetLang: "zh-TW" });
+    ).toEqual({ original: "Hello", translated: "", targetLang: "zh-TW", origin: null, engine: "" });
   });
 
   it("機密、錯誤卡片沒有原文可帶", () => {

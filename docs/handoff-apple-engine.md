@@ -145,3 +145,8 @@
 - 2026-12-14：**實機驗收第一批修正 commit 2（7.2、7.5；issues #28）**：
   - 7.2：截斷提示移到 Glance 譯文下方獨立一行，Workbench 狀態列同一句（`components/truncation.ts`）。
   - 7.5：來源標示「AI 譯文」→「Apple AI」、「AI 譯文（未經比對）」→「Apple AI（未經比對）」（`origin.ts`、Glance 按鈕提示、PRD、D14、router／fm_guard 註解）。封存文件不改。
+- 2026-12-14：**第二批修正 commit 1–3（review-bridge 10.1、10.3；Kim 拍板 11）**：
+  - #14（issues #29）：`WbTranslation::Ok` 加 `final`（`router::preview_final`：MT，或長文跳過 AI、目標繁中時完整翻譯也只跑快速模式）；前端 `createRetranslateScheduler`：1.5 秒到期時預覽還在飛就等它回來，最終結果不送、失敗／過時／非最終立刻送，手動「AI 翻譯」中斷等待。雲端優先（0.4 秒單段）之後只要讓預覽回 `final = true`。
+  - 10.3.4：貼上指令改名 `workbench_paste_check(text)`，標記＋`filter::classify(片段) == Secret` 任一命中就不寫入。
+  - 10.3.1–10.3.3：Glance 卡片最高 480（`CARD_MAX_HEIGHT`）只讓譯文區捲動；`Expandable`／`WorkbenchInput` 帶 `origin`／`engine`（四處 `set_expandable`，`glance_use_apple` 改成 Apple 翻譯），Workbench 開啟時照樣標示；Glance 翻譯中滿 3 秒顯示「翻譯中，較長的內容需要幾秒…」（`glance/loading.ts`）。
+  - `cargo test --lib` 182 綠、`tsc`＋`npm test` 64 綠。雲端優先（commit 4–7）未動。

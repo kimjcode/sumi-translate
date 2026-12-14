@@ -51,17 +51,20 @@ pub struct GlanceState {
     expandable: Mutex<Option<Expandable>>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Expandable {
     pub original: String,
     pub translated: String,
     pub target_lang: String,
+    /// 譯文來源（10.3.2：Workbench 開啟時照樣標示）；翻譯中／失敗時是 None。
+    pub origin: Option<crate::router::Origin>,
+    /// 引擎名稱（例如 Google）；沒有譯文時是空字串。
+    pub engine: String,
 }
 
-/// 記下當下可展開內容（pipeline 顯示 Result 時呼叫）。
-pub fn set_expandable(app: &AppHandle, original: String, translated: String, target_lang: String) {
-    *app.state::<GlanceState>().expandable.lock().expect("expandable poisoned") =
-        Some(Expandable { original, translated, target_lang });
+/// 記下當下可展開內容（pipeline 顯示結果、翻譯中、失敗、改用 Apple 翻譯時呼叫）。
+pub fn set_expandable(app: &AppHandle, expandable: Expandable) {
+    *app.state::<GlanceState>().expandable.lock().expect("expandable poisoned") = Some(expandable);
 }
 
 /// 清掉可展開內容（loading / secret / error 時）。

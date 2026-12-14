@@ -10,10 +10,13 @@ import {
 } from "../services/api";
 import { canUseApple, originLabel, packHint } from "./origin";
 import { expandPayload } from "./expand";
+import { loadingHint, SLOW_HINT_MS } from "./loading";
 import { truncationNote } from "../components/truncation";
 import "./GlanceCard.css";
 
 const CARD_WIDTH = 340;
+// 浮窗最高高度（唯一定義處）：卡片 max-height 與視窗尺寸都用它；放不下時只有譯文區在內部捲動（10.3.1）。
+const CARD_MAX_HEIGHT = 480;
 
 export default function GlanceCard() {
   const [state, setState] = useState<GlanceState | null>(null);
@@ -31,7 +34,7 @@ export default function GlanceCard() {
   // 翻譯中也能展開（實機驗收 7.4）：譯文空白，Workbench 自己翻。
   const handleExpand = () => {
     const p = expandPayload(state);
-    if (p) api.openWorkbench(p.original, p.translated, p.targetLang);
+    if (p) api.openWorkbench(p.original, p.translated, p.targetLang, p.origin, p.engine);
   };
 
   // 改用 Apple 翻譯（計畫 2.6）：同方向以 Apple Translation 重翻；期間有新的翻譯進來就丟掉結果。
@@ -86,7 +89,7 @@ export default function GlanceCard() {
     const el = cardRef.current;
     if (!el) return;
     const observer = new ResizeObserver(() => {
-      const height = Math.min(Math.max(Math.ceil(el.offsetHeight), 48), 480);
+      const height = Math.min(Math.max(Math.ceil(el.offsetHeight), 48), CARD_MAX_HEIGHT);
       getCurrentWindow().setSize(new LogicalSize(CARD_WIDTH, height));
     });
     observer.observe(el);
@@ -103,7 +106,7 @@ export default function GlanceCard() {
   };
 
   return (
-    <div ref={cardRef} className="glance-card" onMouseMove={onMouseMove}>
+    <div ref={cardRef} className="glance-card" style={{ maxHeight: CARD_MAX_HEIGHT }} onMouseMove={onMouseMove}>
       {state && (
         <div key={stateSeq} className={`glance-content ${hiding ? "hiding" : "showing"}`}>
           <GlanceContent
@@ -182,9 +185,7 @@ function GlanceContent({
       </p>
       <div className="hairline" />
       {state.kind === "loading" ? (
-        <div className="glance-loading">
-          <span className="brush-cursor" aria-label="翻譯中" />
-        </div>
+        <GlanceLoading />
       ) : (
         <p className="glance-translated" lang={state.target_lang}>
           {state.translated}
@@ -220,6 +221,21 @@ function GlanceContent({
       )}
       <footer className="glance-footer">esc 關閉 · ⌘↩ 展開</footer>
     </>
+  );
+}
+
+// 翻譯中：筆鋒游標；等滿 3 秒在旁邊加提示（10.3.3）。內容隨每次新狀態重新掛載，計時跟著重來。
+function GlanceLoading() {
+  const [hint, setHint] = useState<string | null>(null);
+  useEffect(() => {
+    const t = setTimeout(() => setHint(loadingHint(SLOW_HINT_MS)), SLOW_HINT_MS);
+    return () => clearTimeout(t);
+  }, []);
+  return (
+    <div className="glance-loading">
+      <span className="brush-cursor" aria-label="翻譯中" />
+      {hint && <span className="glance-hint">{hint}</span>}
+    </div>
   );
 }
 

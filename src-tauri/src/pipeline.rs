@@ -14,7 +14,7 @@ use crate::monitor::{filter, pasteboard};
 use crate::providers::{self, Provider};
 use crate::router::{self, Routed};
 use crate::settings::{Settings, SettingsState};
-use crate::windows::glance;
+use crate::windows::glance::{self, Expandable};
 
 pub const STATE_EVENT: &str = "glance://state";
 const CACHE_CAP: usize = 50;
@@ -141,14 +141,23 @@ pub(crate) fn handle_on_main(app: AppHandle) {
 /// ⌘↩ 可展開的內容（純邏輯）：有結果帶原文＋譯文；翻譯中也能展開（實機驗收 7.4），
 /// 帶原文、譯文空白，由 Workbench 自己翻。機密／錯誤卡片沒有原文可帶 → 不可展開。
 /// （翻譯失敗時沿用翻譯中設下的原文，見 `translate_and_show`。）
-fn expandable_of(msg: &GlanceMsg) -> Option<(String, String, String)> {
+/// 有結果時一併帶來源與引擎（10.3.2），Workbench 開啟時照樣標示；翻譯中沒有來源。
+fn expandable_of(msg: &GlanceMsg) -> Option<Expandable> {
     match msg {
-        GlanceMsg::Result { original, translated, target_lang, .. } => {
-            Some((original.clone(), translated.clone(), target_lang.clone()))
-        }
-        GlanceMsg::Loading { original, target_lang, .. } => {
-            Some((original.clone(), String::new(), target_lang.clone()))
-        }
+        GlanceMsg::Result { original, translated, target_lang, provider, origin, .. } => Some(Expandable {
+            original: original.clone(),
+            translated: translated.clone(),
+            target_lang: target_lang.clone(),
+            origin: Some(*origin),
+            engine: provider.clone(),
+        }),
+        GlanceMsg::Loading { original, target_lang, .. } => Some(Expandable {
+            original: original.clone(),
+            translated: String::new(),
+            target_lang: target_lang.clone(),
+            origin: None,
+            engine: String::new(),
+        }),
         _ => None,
     }
 }
@@ -156,7 +165,7 @@ fn expandable_of(msg: &GlanceMsg) -> Option<(String, String, String)> {
 fn show(app: &AppHandle, msg: GlanceMsg) {
     // 其餘狀態清掉，避免 ⌘↩ 展開到舊內容。
     match expandable_of(&msg) {
-        Some((original, translated, target_lang)) => glance::set_expandable(app, original, translated, target_lang),
+        Some(e) => glance::set_expandable(app, e),
         None => glance::clear_expandable(app),
     }
     let _ = app.emit_to(glance::GLANCE_LABEL, STATE_EVENT, msg);
@@ -229,9 +238,13 @@ fn translate_and_show(app: &AppHandle, text: String, truncated: bool) {
                 // ⌘↩ 展開用：記下當下可展開內容（含解析後的目標語言）。
                 glance::set_expandable(
                     &app2,
-                    text.clone(),
-                    routed.text.clone(),
-                    routed.target_lang.clone(),
+                    Expandable {
+                        original: text.clone(),
+                        translated: routed.text.clone(),
+                        target_lang: routed.target_lang.clone(),
+                        origin: Some(routed.origin),
+                        engine: routed.engine.clone(),
+                    },
                 );
                 let _ = app2.emit_to(
                     glance::GLANCE_LABEL,
@@ -256,7 +269,16 @@ fn translate_and_show(app: &AppHandle, text: String, truncated: bool) {
                 }
                 // 失敗也能 ⌘↩ 展開（實機驗收 7.4）：帶原文、譯文空白，目標用解析後的方向，由 Workbench 重翻。
                 let target = router::resolve_direction(&settings, &router::detect_source(&text));
-                glance::set_expandable(&app2, text.clone(), String::new(), target);
+                glance::set_expandable(
+                    &app2,
+                    Expandable {
+                        original: text.clone(),
+                        translated: String::new(),
+                        target_lang: target,
+                        origin: None,
+                        engine: String::new(),
+                    },
+                );
                 let _ = app2.emit_to(glance::GLANCE_LABEL, STATE_EVENT, GlanceMsg::Error { message });
                 glance::touch_idle(&app2);
             }
@@ -282,7 +304,17 @@ pub async fn glance_use_apple(
                 started.elapsed().as_millis()
             );
             if glance::is_visible(&app) {
-                glance::set_expandable(&app, original, translated.clone(), target_lang);
+                // 來源同步改成 Apple 翻譯（11.A.3），切換後 ⌘↩ 展開才不會標成舊來源。
+                glance::set_expandable(
+                    &app,
+                    Expandable {
+                        original,
+                        translated: translated.clone(),
+                        target_lang,
+                        origin: Some(router::Origin::Apple),
+                        engine: router::Engine::AppleTranslation.display_name().into(),
+                    },
+                );
                 glance::touch_idle(&app);
             }
             Ok(translated)
@@ -531,7 +563,9 @@ mod tests {
             target_lang: "zh-TW".into(),
             provider: String::new(),
         };
-        assert_eq!(expandable_of(&loading), Some(("Hello".into(), String::new(), "zh-TW".into())));
+        let e = expandable_of(&loading).expect("loading can expand");
+        assert_eq!((e.original.as_str(), e.translated.as_str(), e.target_lang.as_str()), ("Hello", "", "zh-TW"));
+        assert_eq!((e.origin, e.engine.as_str()), (None, ""), "翻譯中沒有來源");
         let result = GlanceMsg::Result {
             original: "Hello".into(),
             translated: "你好".into(),
@@ -543,7 +577,9 @@ mod tests {
             source_lang: "en".into(),
             pack_missing: false,
         };
-        assert_eq!(expandable_of(&result), Some(("Hello".into(), "你好".into(), "zh-TW".into())));
+        let e = expandable_of(&result).expect("result can expand");
+        assert_eq!((e.original.as_str(), e.translated.as_str(), e.target_lang.as_str()), ("Hello", "你好", "zh-TW"));
+        assert_eq!((e.origin, e.engine.as_str()), (Some(router::Origin::Apple), "Apple 翻譯"), "帶來源與引擎（10.3.2）");
         assert_eq!(expandable_of(&GlanceMsg::Secret), None, "機密不可展開");
         assert_eq!(expandable_of(&GlanceMsg::Error { message: "x".into() }), None);
     }

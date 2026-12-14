@@ -35,6 +35,9 @@ pub struct WorkbenchInput {
     pub original: String,
     pub translated: String,
     pub target_lang: String,
+    /// 從 Glance 帶來的譯文來源與引擎（10.3.2）；沒有譯文時是 None／空字串。
+    pub origin: Option<crate::router::Origin>,
+    pub engine: String,
 }
 
 pub struct WorkbenchState {
@@ -124,12 +127,7 @@ pub enum LlmEvent {
 // ── Commands ───────────────────────────────────────────────────────────────
 
 /// 帶入內容、關 Glance、開 Workbench。前端按鈕與全域 ⌘↩ 共用此路徑。
-fn open_with(app: &AppHandle, original: String, translated: String, target_lang: String) {
-    let input = WorkbenchInput {
-        original,
-        translated,
-        target_lang,
-    };
+fn open_with(app: &AppHandle, input: WorkbenchInput) {
     *app.state::<WorkbenchState>()
         .input
         .lock()
@@ -143,14 +141,30 @@ fn open_with(app: &AppHandle, original: String, translated: String, target_lang:
 
 /// Glance「展開」鈕（前端滑鼠點擊）→ 帶入內容開 Workbench。
 #[tauri::command]
-pub fn open_workbench(app: AppHandle, original: String, translated: String, target_lang: String) {
-    open_with(&app, original, translated, target_lang);
+pub fn open_workbench(
+    app: AppHandle,
+    original: String,
+    translated: String,
+    target_lang: String,
+    origin: Option<crate::router::Origin>,
+    engine: String,
+) {
+    open_with(&app, WorkbenchInput { original, translated, target_lang, origin, engine });
 }
 
 /// 全域 ⌘↩（在 event tap 中觸發，因浮窗拿不到鍵盤焦點）→ 用當下 Glance 內容展開。
 pub fn expand_from_glance(app: &AppHandle) {
     if let Some(e) = glance::take_expandable(app) {
-        open_with(app, e.original, e.translated, e.target_lang);
+        open_with(
+            app,
+            WorkbenchInput {
+                original: e.original,
+                translated: e.translated,
+                target_lang: e.target_lang,
+                origin: e.origin,
+                engine: e.engine,
+            },
+        );
     }
 }
 
@@ -163,7 +177,16 @@ pub fn open_blank(app: &AppHandle) {
         crate::router::LangMode::Fixed => s.target_lang,
         crate::router::LangMode::Pairing => s.my_lang,
     };
-    open_with(app, String::new(), String::new(), target);
+    open_with(
+        app,
+        WorkbenchInput {
+            original: String::new(),
+            translated: String::new(),
+            target_lang: target,
+            origin: None,
+            engine: String::new(),
+        },
+    );
 }
 
 /// Workbench 前端掛載時讀取帶入的原文 / 譯文。

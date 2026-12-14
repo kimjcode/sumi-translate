@@ -24,6 +24,9 @@ export interface WorkbenchInput {
   original: string;
   translated: string;
   target_lang: string;
+  // 從 Glance 帶來的譯文來源與引擎（10.3.2）；沒有譯文時是 null／空字串。
+  origin: Origin | null;
+  engine: string;
 }
 
 export type WbTranslation =
@@ -111,8 +114,8 @@ export const api = {
   glanceUseApple: (original: string, sourceLang: string, targetLang: string) =>
     invoke<string>("glance_use_apple", { original, sourceLang, targetLang }),
   // Workbench
-  openWorkbench: (original: string, translated: string, targetLang: string) =>
-    invoke<void>("open_workbench", { original, translated, targetLang }),
+  openWorkbench: (original: string, translated: string, targetLang: string, origin: Origin | null, engine: string) =>
+    invoke<void>("open_workbench", { original, translated, targetLang, origin, engine }),
   getWorkbenchInput: () => invoke<WorkbenchInput | null>("get_workbench_input"),
   closeWorkbench: () => invoke<void>("close_workbench"),
   // 貼上前檢查：剪貼簿機密標記＋貼上片段像不像機密（只回擋／不擋，不回內容；實機驗收 7.1、10.3.4）。

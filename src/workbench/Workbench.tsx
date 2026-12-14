@@ -24,6 +24,7 @@ import {
   RetranslateScheduler,
   shouldApply,
   shouldAutoTranslate,
+  sourceFromInput,
   WbMode,
 } from "./retranslate";
 import { dictCacheKey, flipTarget, pairingFromSettings } from "./direction";
@@ -45,7 +46,7 @@ export default function Workbench() {
   const [original, setOriginal] = useState("");
   const [translated, setTranslated] = useState("");
   const [targetLang, setTargetLang] = useState("zh-TW");
-  // 目前譯文的來源標示（計畫 2.9）；null＝從 Glance 帶入、尚未重翻。
+  // 目前譯文的來源標示（計畫 2.9）；null＝沒有譯文（或 Glance 沒帶來源）。
   const [source, setSource] = useState<{ origin: Origin; engine: string; preview: boolean } | null>(null);
   const [langMode, setLangMode] = useState<LangMode>("pairing");
   const [pair, setPair] = useState<{ my: string; counterpart: string } | null>(null);
@@ -82,7 +83,7 @@ export default function Workbench() {
     setOriginal(input.original);
     setTranslated(input.translated);
     setTargetLang(input.target_lang);
-    setSource(null);
+    setSource(sourceFromInput(input)); // 從 Glance 帶來的來源照樣標示（10.3.2）
     setOverride(null); // 帶入新原文／重開 → 回到自動判斷（D6 修訂）
     overrideRef.current = null;
     rev.current += 1; // 作廢上一次內容的重翻

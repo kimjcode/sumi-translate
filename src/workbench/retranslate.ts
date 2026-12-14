@@ -3,7 +3,8 @@
 // 停頓較久（AI_IDLE_MS）或手動按鈕 → 完整路由（裝置端模型＋比對）。
 // 每次編輯版本號 +1；回來的結果版本不是最新就丟掉，AI 請求因此「重新打字就作廢」。
 
-import type { WbTranslation } from "../services/api";
+import type { WbTranslation, WorkbenchInput } from "../services/api";
+import type { Origin } from "../glance/origin";
 
 export type WbMode = "preview" | "full";
 
@@ -106,6 +107,17 @@ export function createRetranslateScheduler(deps: {
     },
     cancel: reset,
   };
+}
+
+/**
+ * Workbench 開啟時的來源標示（10.3.2）：Glance 帶來譯文與來源就照樣標示（不加「· 預覽」）；
+ * 翻譯中／失敗時展開、空白 Workbench 沒有譯文 → 不標示。
+ */
+export function sourceFromInput(
+  input: WorkbenchInput,
+): { origin: Origin; engine: string; preview: boolean } | null {
+  if (input.origin === null || input.translated === "") return null;
+  return { origin: input.origin, engine: input.engine, preview: false };
 }
 
 /**

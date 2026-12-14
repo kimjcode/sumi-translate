@@ -24,7 +24,8 @@ impl Default for LangMode {
 }
 
 /// 譯文來源（計畫 2.3／2.5：UI 分開標示「Apple AI」與「Apple 翻譯」；名稱 Kim 2026-12-14 由「AI 譯文」改）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+/// Deserialize：Glance「展開」按鈕把來源帶回後端（10.3.2）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Origin {
     /// 裝置端模型，已和 Apple Translation 參照比對通過。
