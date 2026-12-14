@@ -34,6 +34,8 @@ pub struct Settings {
     pub deepl_key_set: bool,
     /// Gemini（LLM，Workbench 文法/語境用）的 key 是否已設定。
     pub gemini_key_set: bool,
+    /// 翻譯順序（自動／本機優先／僅限本機；Kim 2026-12-14）。舊設定檔沒有這欄 → `#[serde(default)]` 讀成自動。
+    pub engine_order: crate::router::EngineOrder,
 }
 
 impl Default for Settings {
@@ -50,12 +52,14 @@ impl Default for Settings {
             google_key_set: false,
             deepl_key_set: false,
             gemini_key_set: false,
+            engine_order: crate::router::EngineOrder::Auto,
         }
     }
 }
 
 impl Settings {
-    fn key_set_flag(&self, provider: Provider) -> bool {
+    /// 這個 MT 服務的 key 有沒有設定（只看旗標，不讀 Keychain）。
+    pub fn key_set_flag(&self, provider: Provider) -> bool {
         match provider {
             Provider::Google => self.google_key_set,
             Provider::Deepl => self.deepl_key_set,
@@ -210,9 +214,23 @@ pub fn set_settings(
     state
         .double_press_ms
         .store(settings.double_press_ms, Ordering::Relaxed);
-    *state.current.lock().expect("settings mutex poisoned") = settings.clone();
+    let settings = {
+        let mut guard = state.current.lock().expect("settings mutex poisoned");
+        let merged = keep_key_flags(settings, &guard);
+        *guard = merged.clone();
+        merged
+    };
     save(&app, &settings);
     Ok(())
+}
+
+/// 「key 是否已設定」旗標只由存／清 key 的指令改（純邏輯）。設定頁送回來的是它載入時的舊快照，
+/// 存 key 之後再改其他設定會把旗標蓋回 false；雲端優先靠這個旗標決定，所以一律沿用目前的值。
+fn keep_key_flags(mut incoming: Settings, current: &Settings) -> Settings {
+    incoming.google_key_set = current.google_key_set;
+    incoming.deepl_key_set = current.deepl_key_set;
+    incoming.gemini_key_set = current.gemini_key_set;
+    incoming
 }
 
 #[tauri::command]
@@ -319,5 +337,44 @@ pub fn clear_llm_key(
         Ok(()) => Ok(()),
         Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(format!("清除 Keychain 失敗：{e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::router::EngineOrder;
+
+    #[test]
+    fn old_settings_file_without_engine_order_reads_as_auto() {
+        // 舊版設定檔（沒有 engine_order）：已填 key 的人更新後自動變雲端優先（Q1）
+        let old = r#"{"provider":"google","lang_mode":"pairing","target_lang":"zh-TW","my_lang":"zh-TW",
+            "counterpart_lang":"en","double_press_ms":350,"idle_close_ms":6000,
+            "google_key_set":true,"deepl_key_set":false,"gemini_key_set":false}"#;
+        let s: Settings = serde_json::from_str(old).unwrap();
+        assert_eq!(s.engine_order, EngineOrder::Auto);
+        assert_eq!(crate::router::pref_for(&s), crate::router::EnginePref::CloudFirst);
+    }
+
+    #[test]
+    fn engine_order_round_trips_as_snake_case() {
+        for (order, json) in [
+            (EngineOrder::Auto, "\"auto\""),
+            (EngineOrder::LocalFirst, "\"local_first\""),
+            (EngineOrder::LocalOnly, "\"local_only\""),
+        ] {
+            assert_eq!(serde_json::to_string(&order).unwrap(), json);
+            assert_eq!(serde_json::from_str::<EngineOrder>(json).unwrap(), order);
+        }
+    }
+
+    #[test]
+    fn saving_other_settings_keeps_key_flags() {
+        let current = Settings { google_key_set: true, gemini_key_set: true, ..Settings::default() };
+        // 設定頁載入時 key 還沒設定，之後改翻譯順序送回舊快照
+        let incoming = Settings { engine_order: EngineOrder::LocalOnly, ..Settings::default() };
+        let merged = keep_key_flags(incoming, &current);
+        assert_eq!(merged.engine_order, EngineOrder::LocalOnly);
+        assert!(merged.google_key_set && merged.gemini_key_set && !merged.deepl_key_set);
     }
 }

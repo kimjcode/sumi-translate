@@ -32,6 +32,7 @@ describe("pairingFromSettings", () => {
       google_key_set: false,
       deepl_key_set: false,
       gemini_key_set: false,
+      engine_order: "auto" as const,
     };
     expect(pairingFromSettings({ ...base, lang_mode: "pairing", my_lang: "zh-TW", counterpart_lang: "en" })).toEqual({
       langMode: "pairing",

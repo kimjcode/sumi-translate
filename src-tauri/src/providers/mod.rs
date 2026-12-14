@@ -53,8 +53,9 @@ pub enum ProviderError {
     Timeout,
     /// 輸出看起來沒翻（照抄原文、換成原語言、空白）。
     Untranslated,
-    /// 中／日／韓 → 拉丁語系超過本機長文上限，又不能送 MT（沒有 key 或手動鎖定 Apple；issues #24）。
-    TooLongForLocal,
+    /// 中／日／韓 → 拉丁語系超過本機長文上限，又不能送 MT（沒有 key 或僅限本機；issues #24）。
+    /// `local_only`：設定為「僅限本機」，訊息不能叫人填 key（10.2.4）。
+    TooLongForLocal { local_only: bool },
     /// 原文已經是目標語言、又不能送 MT（沒有 key 或手動鎖定 Apple；實機驗收 7.3）。附目標語言碼。
     SameLanguage(String),
 }
@@ -139,10 +140,52 @@ impl ProviderError {
             ProviderError::SameLanguage(tgt) => {
                 format!("原文已經是{}，不需要翻譯", lang_display_name(tgt))
             }
-            ProviderError::TooLongForLocal => format!(
+            ProviderError::TooLongForLocal { local_only: false } => format!(
                 "超過本機長文上限（{} 字），請分段處理，或於設定填入 API Key 解鎖",
                 crate::router::LOCAL_MAX_CJK_TO_LATIN
             ),
+            ProviderError::TooLongForLocal { local_only: true } => format!(
+                "超過本機長文上限（{} 字），請分段處理（設定為「僅限本機」，不會送到雲端）",
+                crate::router::LOCAL_MAX_CJK_TO_LATIN
+            ),
+        }
+    }
+
+    /// 雲端優先時 MT 失敗的原因與解法（Q3／Q4）：(原因, 解法)。原因點明是哪一種錯，使用者才知道 key 壞了或額度用完。
+    /// 不露原始錯誤字串與 HTTP code（同 `user_message_named`）。
+    fn cloud_cause(&self, name: &str) -> (String, &'static str) {
+        match self {
+            ProviderError::Network(_) => (format!("連不上 {name}"), "請檢查網路"),
+            ProviderError::Api { status, message } if is_auth_error(*status, message) => {
+                (format!("{name} API key 無效"), "請到設定檢查")
+            }
+            // 429：Google 額度／頻率上限；456：DeepL 額度用完。
+            ProviderError::Api { status: 429 | 456, .. } => (format!("{name} 額度已用完或請求過多"), "請到設定檢查"),
+            ProviderError::Api { status: 500..=599, .. } => (format!("{name} 服務暫時無法使用"), "請稍後再試"),
+            _ => (format!("{name} 暫時無法使用"), "請稍後再試"),
+        }
+    }
+
+    /// 雲端優先、MT 失敗後改用本機翻譯成功時，譯文下方的小字（Q3）。key 無效／額度用完要點明並請使用者到設定檢查（Q4）。
+    pub fn cloud_fallback_notice(&self, name: &str) -> String {
+        let (cause, action) = self.cloud_cause(name);
+        if action == "請到設定檢查" {
+            format!("{cause}，已改用本機翻譯 — {action}")
+        } else {
+            format!("{cause}，已改用本機翻譯")
+        }
+    }
+
+    /// 雲端優先、MT（self）失敗、退回本機也失敗時的訊息：以雲端原因為主，本機原因接在後面（10.2.3）。
+    /// 本機是因為長文上限不翻（#24）時合併成一句，例如「連不上 Google，本機一次最多翻 500 字 — 請檢查網路或分段處理」。
+    pub fn cloud_then_local_message(&self, name: &str, local: &ProviderError, local_message: &str) -> String {
+        let (cause, action) = self.cloud_cause(name);
+        match local {
+            ProviderError::TooLongForLocal { .. } => format!(
+                "{cause}，本機一次最多翻 {} 字 — {action}或分段處理",
+                crate::router::LOCAL_MAX_CJK_TO_LATIN
+            ),
+            _ => format!("{cause} — {action}；本機也無法翻譯：{local_message}"),
         }
     }
 
@@ -158,7 +201,7 @@ impl ProviderError {
             ProviderError::Unavailable(code) => code,
             ProviderError::Timeout => "timeout",
             ProviderError::Untranslated => "untranslated",
-            ProviderError::TooLongForLocal => "too_long_local",
+            ProviderError::TooLongForLocal { .. } => "too_long_local",
             ProviderError::SameLanguage(_) => "same_language",
         }
     }
@@ -219,12 +262,27 @@ pub async fn translate(
     }
 }
 
-pub fn http_client() -> reqwest::Client {
+/// MT 連線階段的等待上限：本機優先 5 秒；雲端優先 3 秒（Kim 2026-12-14 Q6：弱網或假連線時早點退回本機）。
+/// 整個請求的上限兩者都是 10 秒。
+pub fn mt_connect_timeout(cloud_first: bool) -> std::time::Duration {
+    std::time::Duration::from_secs(if cloud_first { 3 } else { 5 })
+}
+
+fn http_client_with_connect(connect: std::time::Duration) -> reqwest::Client {
     reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(5))
+        .connect_timeout(connect)
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .expect("failed to build HTTP client")
+}
+
+pub fn http_client() -> reqwest::Client {
+    http_client_with_connect(mt_connect_timeout(false))
+}
+
+/// 雲端優先送 MT 用的 client（連線上限 3 秒，見 `mt_connect_timeout`）。
+pub fn http_client_cloud_first() -> reqwest::Client {
+    http_client_with_connect(mt_connect_timeout(true))
 }
 
 /// 遮掉錯誤字串中可能夾帶的 API key（紅線縱深防禦）。
@@ -388,6 +446,61 @@ mod tests {
         // 400 但非 key 問題 → 不算認證。
         assert!(!is_auth_error(400, "Invalid Value"));
         assert!(!is_auth_error(429, "rate limit"));
+    }
+
+    // ── 雲端優先：MT 失敗退回本機（Kim 2026-12-14 Q3／Q4）──────────────────────
+
+    #[test]
+    fn cloud_fallback_notice_names_the_cause() {
+        let offline = ProviderError::Network("offline".into());
+        assert_eq!(offline.cloud_fallback_notice("Google"), "連不上 Google，已改用本機翻譯");
+        // key 無效（含 Google 對無效 key 回的 400）、額度用完：點明原因＋請到設定檢查
+        for e in [api(401, "x"), api(403, "x"), api(400, "API key not valid. Please pass a valid API key.")] {
+            assert_eq!(e.cloud_fallback_notice("Google"), "Google API key 無效，已改用本機翻譯 — 請到設定檢查");
+        }
+        for e in [api(429, "Quota exceeded"), api(456, "Quota exceeded")] {
+            let m = e.cloud_fallback_notice("DeepL");
+            assert_eq!(m, "DeepL 額度已用完或請求過多，已改用本機翻譯 — 請到設定檢查");
+        }
+        // 服務端 5xx、其他：不叫人去設定
+        assert_eq!(api(503, "x").cloud_fallback_notice("Google"), "Google 服務暫時無法使用，已改用本機翻譯");
+        assert_eq!(api(400, "Invalid Value").cloud_fallback_notice("Google"), "Google 暫時無法使用，已改用本機翻譯");
+        assert_eq!(ProviderError::Parse("x".into()).cloud_fallback_notice("Google"), "Google 暫時無法使用，已改用本機翻譯");
+        // 不露原始錯誤與 HTTP code
+        let m = api(400, "Invalid Value").cloud_fallback_notice("Google");
+        assert!(!m.contains("400") && !m.contains("Invalid"));
+    }
+
+    #[test]
+    fn cloud_then_local_message_puts_cloud_first() {
+        let offline = ProviderError::Network("offline".into());
+        let too_long = ProviderError::TooLongForLocal { local_only: false };
+        assert_eq!(
+            offline.cloud_then_local_message("Google", &too_long, "ignored"),
+            "連不上 Google，本機一次最多翻 500 字 — 請檢查網路或分段處理"
+        );
+        let m = api(401, "x").cloud_then_local_message("Google", &too_long, "ignored");
+        assert_eq!(m, "Google API key 無效，本機一次最多翻 500 字 — 請到設定檢查或分段處理");
+        assert!(!m.contains("填入 API Key"), "有 key 時不可叫人填 key");
+        let local = ProviderError::NotInstalled;
+        let local_msg = local.user_message_named("Apple 翻譯", Surface::Glance);
+        let m = offline.cloud_then_local_message("Google", &local, &local_msg);
+        assert!(m.starts_with("連不上 Google — 請檢查網路；本機也無法翻譯："), "{m}");
+        assert!(m.contains("語言包"), "{m}");
+    }
+
+    #[test]
+    fn too_long_message_depends_on_why_cloud_is_not_used() {
+        let no_key = ProviderError::TooLongForLocal { local_only: false }.user_message_named("Apple 翻譯", Surface::Glance);
+        assert!(no_key.contains("填入 API Key"), "{no_key}");
+        let local_only = ProviderError::TooLongForLocal { local_only: true }.user_message_named("Apple 翻譯", Surface::Glance);
+        assert!(!local_only.contains("API Key") && local_only.contains("僅限本機"), "{local_only}");
+    }
+
+    #[test]
+    fn cloud_first_connects_faster_but_keeps_the_request_limit() {
+        assert_eq!(mt_connect_timeout(true), std::time::Duration::from_secs(3));
+        assert_eq!(mt_connect_timeout(false), std::time::Duration::from_secs(5));
     }
 
     #[test]

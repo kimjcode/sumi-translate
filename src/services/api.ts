@@ -7,6 +7,9 @@ export type Provider = "google" | "deepl";
 
 export type LangMode = "fixed" | "pairing";
 
+// 翻譯順序（Kim 2026-12-14）：自動（有 key 雲端優先、沒 key 本機優先）／本機優先／僅限本機。
+export type EngineOrder = "auto" | "local_first" | "local_only";
+
 export interface Settings {
   provider: Provider;
   lang_mode: LangMode;
@@ -18,6 +21,7 @@ export interface Settings {
   google_key_set: boolean;
   deepl_key_set: boolean;
   gemini_key_set: boolean;
+  engine_order: EngineOrder;
 }
 
 export interface WorkbenchInput {
@@ -38,8 +42,10 @@ export type WbTranslation =
       target_lang: string;
       origin: Origin;
       engine: string;
-      // 這就是最終結果（後端判斷，issues #29）：預覽時代表完整翻譯也只會得到同一個結果。
+      // 這就是最終結果（後端判斷，issues #29）：預覽時代表完整翻譯也只會得到同一個結果；雲端優先的單段預覽也是。
       final: boolean;
+      // 雲端優先時 MT 失敗、改用本機翻譯的提示（Q3），例如「連不上 Google，已改用本機翻譯」。
+      notice: string | null;
     }
   | { kind: "secret" }
   | { kind: "empty" }
@@ -47,7 +53,8 @@ export type WbTranslation =
   // 中日韓→拉丁語系超過本機長文上限、又不能送 MT（issues #24）：預覽也直接顯示提示。
   | { kind: "too_long"; message: string; target_lang: string }
   // 失敗也帶解析後的方向，方向標示才不會停在舊值（實機驗收 7.3）。
-  | { kind: "error"; message: string; target_lang: string };
+  // final：完整翻譯、或雲端優先的單段預覽失敗 → 就是最終結果，顯示訊息、不再排第二段。
+  | { kind: "error"; message: string; target_lang: string; final: boolean };
 
 export interface DictMeaning {
   part_of_speech: string;
@@ -89,6 +96,8 @@ export type GlanceState =
       origin: Origin;
       source_lang: string;
       pack_missing: boolean;
+      // 雲端優先時 MT 失敗、改用本機翻譯的提示（Q3）。
+      fallback_notice: string | null;
     }
   | { kind: "secret" }
   | { kind: "error"; message: string };

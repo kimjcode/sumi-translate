@@ -216,6 +216,8 @@ function GlanceContent({
       {/* 截斷提示放譯文下方獨立一行（原文區只顯示 3 行，接在後面會被裁掉；實機驗收 7.2） */}
       {truncationNote(state.truncated) && <p className="glance-hint">{truncationNote(state.truncated)}</p>}
       {switchError && <p className="glance-hint">{switchError}</p>}
+      {/* 雲端優先時 MT 失敗、改用本機翻譯（Q3／Q4） */}
+      {state.kind === "result" && state.fallback_notice && <p className="glance-hint">{state.fallback_notice}</p>}
       {state.kind === "result" && packHint(state.origin, state.pack_missing) && (
         <p className="glance-hint">{packHint(state.origin, state.pack_missing)}</p>
       )}

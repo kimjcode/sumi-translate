@@ -46,6 +46,8 @@ pub struct WorkbenchState {
     /// 重翻請求序號（M2）：連續編輯時丟棄慢回的舊請求，避免過時譯文蓋掉新的。
     mt_seq: AtomicU64,
     dict_client: reqwest::Client,
+    /// 雲端優先送 MT 用（連線上限 3 秒，Q6）。
+    cloud_client: reqwest::Client,
     llm_client: reqwest::Client,
     /// ECDICT SQLite 連線（唯讀），首次查詢時 lazy 開啟。
     ecdict: Mutex<Option<Connection>>,
@@ -58,6 +60,7 @@ impl WorkbenchState {
             def_seq: AtomicU64::new(0),
             mt_seq: AtomicU64::new(0),
             dict_client: providers::http_client(),
+            cloud_client: providers::http_client_cloud_first(),
             // 串流不能套整體 timeout（會在串到一半時被切），只留 connect timeout +
             // read_timeout（每次讀的閒置上限，讀到資料就重置）→ stall 時轉錯不無限掛住。
             llm_client: reqwest::Client::builder()
@@ -94,9 +97,11 @@ pub enum WbTranslation {
         origin: crate::router::Origin,
         engine: String,
         /// 這就是最終結果（issues #29）：預覽時，完整翻譯也只會得到同一個結果 → 前端不再送完整翻譯。
-        /// 完整翻譯一律 true。判斷在路由層（`router::translate_preview`）。
+        /// 完整翻譯一律 true；雲端優先的單段預覽也是 true（Q2）。判斷在路由層（`router::translate_preview`）。
         #[serde(rename = "final")]
         is_final: bool,
+        /// 雲端優先時 MT 失敗、改用本機翻譯的提示（Q3），顯示在狀態列。
+        notice: Option<String>,
     },
     /// 疑似機密 → 不送出（沿用 P0 過濾層紅線）。
     Secret,
@@ -113,6 +118,9 @@ pub enum WbTranslation {
         message: String,
         /// 解析後的目標語言（失敗時方向標示也要正確，實機驗收 7.3）。
         target_lang: String,
+        /// 這次失敗就是最終結果（完整翻譯、或雲端優先的單段預覽）：前端顯示訊息、不再排第二段。
+        #[serde(rename = "final")]
+        is_final: bool,
     },
 }
 
@@ -265,32 +273,22 @@ async fn run_mt(
     let provider = snapshot.provider;
     // 沒 key 也先試 Apple 本機引擎（D14，與 Glance 一致）。
     let api_key = settings.api_key(provider);
-    let client = app.state::<WorkbenchState>().dict_client.clone();
-    // 走路由層：配對模式會自動解析方向、依 D14 選引擎（與 Glance 一致）。
+    // 引擎偏好依設定與 key 計算（與 Glance 一致）；雲端優先送 MT 用連線上限較短的 client（Q6）。
+    let pref = crate::router::pref_for(&snapshot);
+    let wb = app.state::<WorkbenchState>();
+    let client =
+        if pref == crate::router::EnginePref::CloudFirst { wb.cloud_client.clone() } else { wb.dict_client.clone() };
+    let error_final = error_is_final(mode, pref, api_key.is_some());
+    // 走路由層：配對模式會自動解析方向、依偏好選引擎（與 Glance 一致）。
     let routed = match mode {
+        // 雲端優先時預覽就是完整路由（單段，Q2），見 `router::preview_is_full_route`。
         WbMode::Preview => {
-            crate::router::translate_preview(
-                &snapshot,
-                crate::router::EnginePref::Auto,
-                provider,
-                api_key.as_deref(),
-                &client,
-                &text,
-            )
-            .await
+            crate::router::translate_preview(&snapshot, pref, provider, api_key.as_deref(), &client, &text).await
         }
         WbMode::Full => {
-            // 設定頁手動指定引擎（計畫 2.1）接上前一律自動，與 Glance 一致。
-            crate::router::translate_routed(
-                &snapshot,
-                crate::router::EnginePref::Auto,
-                provider,
-                api_key.as_deref(),
-                &client,
-                &text,
-            )
-            .await
-            .map(|routed| (routed, true))
+            crate::router::translate_routed(&snapshot, pref, provider, api_key.as_deref(), &client, &text)
+                .await
+                .map(|routed| (routed, true))
         }
     };
     match routed {
@@ -309,23 +307,31 @@ async fn run_mt(
                 origin: routed.origin,
                 engine: routed.engine,
                 is_final,
+                notice: routed.fallback_notice,
             }
         }
         Err(e) => {
             // 失敗時也回傳解析後的方向（與路由用同一套判斷），Workbench 方向標示才不會停在舊值。
             let target = crate::router::resolve_direction(&snapshot, &crate::router::detect_source(&text));
-            wb_error(&e, target)
+            wb_error(&e, target, error_final)
         }
     }
 }
 
-/// 翻譯失敗 → 給 Workbench 的結果（純邏輯）。超過本機長文上限：預覽也直接顯示提示（不先閃出預覽再報錯）。
-fn wb_error(e: &crate::router::RouteError, target_lang: String) -> WbTranslation {
+/// 失敗是不是最終結果（純邏輯）：完整翻譯一律是；預覽只有雲端優先（單段，Q2）時是——
+/// 本機優先的預覽失敗不打擾，等停頓後的完整翻譯回報。
+fn error_is_final(mode: WbMode, pref: crate::router::EnginePref, has_key: bool) -> bool {
+    mode == WbMode::Full || crate::router::preview_is_full_route(pref, has_key)
+}
+
+/// 翻譯失敗 → 給 Workbench 的結果（純邏輯）。超過本機長文上限（含雲端失敗後本機也不翻長文）：
+/// 預覽也直接顯示提示（不先閃出預覽再報錯）。
+fn wb_error(e: &crate::router::RouteError, target_lang: String, is_final: bool) -> WbTranslation {
     let message = e.user_message(providers::Surface::Workbench);
-    if matches!(e.error, ProviderError::TooLongForLocal) {
+    if e.is_too_long_for_local() {
         WbTranslation::TooLong { message, target_lang }
     } else {
-        WbTranslation::Error { message, target_lang }
+        WbTranslation::Error { message, target_lang, is_final }
     }
 }
 
@@ -611,15 +617,46 @@ mod tests {
     #[test]
     fn failed_translation_still_reports_the_resolved_direction() {
         use crate::router::{Engine, RouteError};
-        let timeout = RouteError { engine: Engine::AppleTranslation, error: ProviderError::Timeout };
-        match wb_error(&timeout, "en".into()) {
-            WbTranslation::Error { message, target_lang } => {
+        let timeout = RouteError::new(Engine::AppleTranslation, ProviderError::Timeout);
+        match wb_error(&timeout, "en".into(), true) {
+            WbTranslation::Error { message, target_lang, is_final } => {
                 assert_eq!(target_lang, "en");
                 assert!(message.contains("停頓後會自動重試"));
+                assert!(is_final);
             }
             _ => panic!("expected Error"),
         }
-        let too_long = RouteError { engine: Engine::AppleTranslation, error: ProviderError::TooLongForLocal };
-        assert!(matches!(wb_error(&too_long, "en".into()), WbTranslation::TooLong { target_lang, .. } if target_lang == "en"));
+        let too_long = RouteError::new(Engine::AppleTranslation, ProviderError::TooLongForLocal { local_only: false });
+        assert!(matches!(wb_error(&too_long, "en".into(), false), WbTranslation::TooLong { target_lang, .. } if target_lang == "en"));
+    }
+
+    #[test]
+    fn cloud_first_preview_is_a_single_final_pass() {
+        // Q2：雲端優先下停頓 0.4 秒的「預覽」就是完整路由，失敗也是最終結果（不排 1.5 秒第二段）
+        use crate::router::EnginePref::*;
+        assert!(error_is_final(WbMode::Preview, CloudFirst, true));
+        // 本機優先／僅限本機：預覽失敗不打擾，等完整翻譯
+        for pref in [LocalFirst, LocalOnly] {
+            assert!(!error_is_final(WbMode::Preview, pref, true), "{pref:?}");
+            assert!(error_is_final(WbMode::Full, pref, true), "{pref:?}");
+        }
+        // 設定說有 key、Keychain 卻讀不到：退成本機優先的兩段式
+        assert!(!error_is_final(WbMode::Preview, CloudFirst, false));
+    }
+
+    #[test]
+    fn cloud_failure_with_local_too_long_is_shown_as_too_long() {
+        use crate::router::{Engine, RouteError};
+        use crate::providers::Provider;
+        let e = RouteError {
+            local: Some(Box::new(RouteError::new(Engine::AppleTranslation, ProviderError::TooLongForLocal { local_only: false }))),
+            ..RouteError::new(Engine::Mt(Provider::Google), ProviderError::Network("offline".into()))
+        };
+        match wb_error(&e, "en".into(), true) {
+            WbTranslation::TooLong { message, .. } => {
+                assert_eq!(message, "連不上 Google，本機一次最多翻 500 字 — 請檢查網路或分段處理");
+            }
+            _ => panic!("expected TooLong"),
+        }
     }
 }

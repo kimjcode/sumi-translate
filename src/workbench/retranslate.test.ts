@@ -45,6 +45,7 @@ const ok = (origin: "ai" | "ai_unverified" | "apple" | "mt", final: boolean): Wb
   origin,
   engine: origin === "mt" ? "Google" : "Apple 翻譯",
   final,
+  notice: null,
 });
 
 describe("previewIsFinal", () => {
@@ -64,7 +65,7 @@ describe("previewIsFinal", () => {
   });
 
   it("預覽失敗或過時：不影響完整翻譯", () => {
-    expect(previewIsFinal({ kind: "error", message: "x", target_lang: "en" })).toBe(false);
+    expect(previewIsFinal({ kind: "error", message: "x", target_lang: "en", final: false })).toBe(false);
     expect(previewIsFinal({ kind: "stale" })).toBe(false);
   });
 
@@ -128,6 +129,24 @@ describe("createRetranslateScheduler（issues #29）", () => {
     await vi.advanceTimersByTimeAsync(AI_IDLE_MS);
     expect(fulls).toEqual([]); // 到期時預覽還在飛：等
     await vi.advanceTimersByTimeAsync(5_000);
+    expect(fulls).toEqual([]);
+  });
+
+  it("雲端優先（Q2）：0.4 秒送出單段，成功或失敗（含退回本機後才回來）都是最終結果 → 不送第二段", async () => {
+    const cloudOk = previewIsFinal(ok("mt", true));
+    const fallbackOk = previewIsFinal({ ...ok("ai", true), notice: "連不上 Google，已改用本機翻譯" } as WbTranslation);
+    const cloudErr = previewIsFinal({ kind: "error", message: "連不上 Google — 請檢查網路", target_lang: "en", final: true });
+    const { s, previews, fulls } = setup([
+      { delayMs: 300, result: cloudOk },
+      { delayMs: 4_000, result: fallbackOk },
+      { delayMs: 2_000, result: cloudErr },
+    ]);
+    for (const text of ["A", "B", "C"]) {
+      s.schedule(text, PREVIEW_DEBOUNCE_MS);
+      await vi.advanceTimersByTimeAsync(PREVIEW_DEBOUNCE_MS);
+      expect(previews[previews.length - 1]).toBe(text); // 停頓 0.4 秒就送
+      await vi.advanceTimersByTimeAsync(10_000);
+    }
     expect(fulls).toEqual([]);
   });
 

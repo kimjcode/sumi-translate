@@ -32,11 +32,13 @@ export function shouldApply(
  * - 譯文：看後端的 `final`（MT 回傳、或長文翻繁中時完整翻譯也只跑同一個快速模式）
  *   → 這就是最終結果，取消完整翻譯，也不標「· 預覽」。
  * - 超過本機長文上限／機密／空白：完整翻譯也是同樣結果 → 取消。
+ * - 雲端優先（Q2）：「預覽」就是完整路由，成功或失敗後端都標 `final`，不跑 1.5 秒的第二段。
  * 手動按「重新翻譯」不受影響（它自己會跑完整翻譯）。
  */
 export function previewIsFinal(res: WbTranslation): boolean {
   switch (res.kind) {
     case "ok":
+    case "error": // 雲端優先的單段預覽失敗也是最終結果（Q2）
       return res.final;
     case "too_long":
     case "secret":

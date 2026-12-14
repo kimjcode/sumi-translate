@@ -43,33 +43,75 @@ pub enum Origin {
 #[doc(hidden)]
 pub mod live_eval;
 
-/// 引擎偏好（D14）。設定頁手動指定引擎（計畫 2.1）接上前一律 `Auto`。
+/// 設定頁的「翻譯順序」（計畫 2.1；D14 修訂，Kim 2026-12-14 拍板 Q1）。存在設定檔。
+/// 舊設定檔沒有這個欄位，靠 `Settings` 的 `#[serde(default)]` 讀成 `Auto`。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineOrder {
+    /// 有 Google／DeepL key → 雲端優先；沒有 key → 本機優先。
+    #[default]
+    Auto,
+    /// 本機優先：Apple 裝置端模型 → Apple Translation → MT（D14 原本的規則）。
+    LocalFirst,
+    /// 僅限本機：絕不送 MT。
+    LocalOnly,
+}
+
+/// 路由層實際用的引擎偏好（由 `effective_pref` 從設定算出；不直接存檔，避免和設定的 `auto` 混淆）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EnginePref {
-    /// 依機器能力自動選：Apple 裝置端模型 → Apple Translation → MT。
-    Auto,
-    /// 使用者手動指定 Google／DeepL：只走 MT，失敗就報錯，不改用其他引擎。
-    #[allow(dead_code)] // 設定頁手動指定引擎（計畫 2.1）接上後使用
+    /// 本機優先（D14 原規則）：Apple 裝置端模型 → Apple Translation → MT（有 key 才有）。
+    LocalFirst,
+    /// 雲端優先（Kim 2026-12-14）：先送 MT；**任何** MT 錯誤都退回完整的本機流程（當作沒有 key）。
+    CloudFirst,
+    /// 僅限本機：只走裝置端模型／Apple Translation，**絕不送雲端 MT**。
+    LocalOnly,
+    /// 只用 Google／DeepL：只走 MT，失敗就報錯，不改用其他引擎。
+    #[allow(dead_code)] // 設定頁沒有這個選項（Kim 2026-12-14 三選一），保留路由規則
     Mt,
-    /// 使用者手動鎖定 Apple 本機引擎：只走裝置端模型／Apple Translation，**絕不自動送雲端 MT**。
-    #[allow(dead_code)] // 設定頁手動指定引擎（計畫 2.1）接上後使用
-    Apple,
 }
 
 impl EnginePref {
     /// 快取鍵用代號。
     pub fn code(self) -> &'static str {
         match self {
-            EnginePref::Auto => "auto",
+            EnginePref::LocalFirst => "local_first",
+            EnginePref::CloudFirst => "cloud_first",
+            EnginePref::LocalOnly => "local_only",
             EnginePref::Mt => "mt",
-            EnginePref::Apple => "apple",
         }
     }
+
+    /// 這次真的拿不到 key（設定說有、Keychain 卻讀不到）時，雲端優先退成本機優先。
+    pub fn with_key(self, has_key: bool) -> EnginePref {
+        match self {
+            EnginePref::CloudFirst if !has_key => EnginePref::LocalFirst,
+            p => p,
+        }
+    }
+}
+
+/// 設定的「翻譯順序」＋「有沒有 key」→ 實際生效的偏好（純邏輯；Kim 2026-12-14 Q1、Q7）。
+/// DeepL 免費 key 同樣算有 key（Q7）。
+pub fn effective_pref(order: EngineOrder, has_key: bool) -> EnginePref {
+    match order {
+        EngineOrder::Auto if has_key => EnginePref::CloudFirst,
+        EngineOrder::Auto | EngineOrder::LocalFirst => EnginePref::LocalFirst,
+        EngineOrder::LocalOnly => EnginePref::LocalOnly,
+    }
+}
+
+/// 依設定算生效的偏好：「有沒有 key」看目前選的 MT 服務的設定旗標（不讀 Keychain）。
+pub fn pref_for(settings: &Settings) -> EnginePref {
+    effective_pref(settings.engine_order, settings.key_set_flag(settings.provider))
 }
 
 /// 路由後的結果：含實際翻成的目標語言（給 UI 顯示用）。
 #[derive(Clone)]
 pub struct Routed {
+    /// 雲端優先時 MT 失敗、改用本機翻譯的提示（Q3／Q4），例如「連不上 Google，已改用本機翻譯」。
+    /// 有值的結果**不寫入 Glance 快取**（網路恢復後再複製同一段會重新走雲端）。
+    pub fallback_notice: Option<String>,
     pub text: String,
     pub detected_source: Option<String>,
     pub target_lang: String,
@@ -278,11 +320,31 @@ pub struct Attempt {
 pub struct RouteError {
     pub engine: Engine,
     pub error: ProviderError,
+    /// 雲端優先：雲端（self）先失敗、退回本機也失敗時，本機的原因。訊息以雲端為主（使用者能處理的根本原因），
+    /// 本機原因接在後面（10.2.3）。
+    pub local: Option<Box<RouteError>>,
 }
 
 impl RouteError {
+    pub fn new(engine: Engine, error: ProviderError) -> Self {
+        RouteError { engine, error, local: None }
+    }
+
     pub fn user_message(&self, surface: providers::Surface) -> String {
-        self.error.user_message_named(self.engine.display_name(), surface)
+        match &self.local {
+            None => self.error.user_message_named(self.engine.display_name(), surface),
+            Some(local) => self.error.cloud_then_local_message(
+                self.engine.display_name(),
+                &local.error,
+                &local.user_message(surface),
+            ),
+        }
+    }
+
+    /// 結果是「超過本機長文上限」（含雲端失敗後本機也不能翻長文）：Workbench 清掉譯文、顯示提示。
+    pub fn is_too_long_for_local(&self) -> bool {
+        matches!(self.error, ProviderError::TooLongForLocal { .. })
+            || self.local.as_ref().is_some_and(|l| l.is_too_long_for_local())
     }
 }
 
@@ -303,10 +365,7 @@ pub fn pick_error(attempts: Vec<Attempt>) -> Option<RouteError> {
             .or_else(|| attempts.iter().position(|a| matches!(a.error, ProviderError::MissingKey)))
             .unwrap_or(0),
     };
-    attempts.into_iter().nth(chosen).map(|a| RouteError {
-        engine: a.engine,
-        error: a.error,
-    })
+    attempts.into_iter().nth(chosen).map(|a| RouteError::new(a.engine, a.error))
 }
 
 /// 依設定與本機判斷的來源，決定 (來源, 目標)。配對模式「先判斷、只翻一次」（決策 C）。
@@ -323,9 +382,17 @@ pub fn resolve_direction(settings: &Settings, src: &str) -> String {
     }
 }
 
+/// 這個偏好要不要預熱裝置端模型：雲端優先時多半用不到，不預熱（省電；代價是退回本機時第一次稍慢）。
+fn should_prewarm(pref: EnginePref) -> bool {
+    matches!(pref, EnginePref::LocalFirst | EnginePref::LocalOnly)
+}
+
 /// 第一下 ⌘C 就預熱裝置端模型（計畫 1.6）。目標猜「最常見的方向」：配對模式＝我的語言
 /// （讀外語最常見），固定模式＝固定目標。猜錯只是少了預熱，不影響正確性。
 pub fn prewarm(settings: &Settings) {
+    if !should_prewarm(pref_for(settings)) {
+        return;
+    }
     let tgt = match settings.lang_mode {
         LangMode::Fixed => &settings.target_lang,
         LangMode::Pairing => &settings.my_lang,
@@ -468,7 +535,7 @@ fn long_text_low_latency(
 /// 裝置端模型這次能不能用：可用狀態＋長文上限。
 /// 計畫 1.7b：長文改走 Apple Translation（上限依翻譯方向，見 `fm_max_chars`；逾時的生成
 /// 還會在背景拖慢下一次）。Apple Translation 不能用時也不送模型（外部審閱第 8 條，Kim 2026-12-14）：
-/// 自動＋有 key 走 MT，沒有 key 由 `pick_error` 說原因與解法（缺語言包→下載、舊系統→填 key）。
+/// 本機優先＋有 key 走 MT，沒有 key 由 `pick_error` 說原因與解法（缺語言包→下載、舊系統→填 key）。
 fn fm_ready(backend: &impl AppleBackend, src: &str, tgt: &str, text: &str) -> Result<(), ProviderError> {
     backend.ready(Engine::AppleFm, src, tgt).and_then(|()| {
         if text.chars().count() > fm_max_chars(src, tgt) {
@@ -669,38 +736,41 @@ pub const LOCAL_MAX_CJK_TO_LATIN: usize = 500;
 enum LengthRoute {
     /// 照一般流程（引擎偏好決定）。
     Normal,
-    /// 自動模式＋有 MT key：直接走 MT，不送本機引擎。
+    /// 本機優先＋有 MT key：直接走 MT，不送本機引擎。
     MtOnly,
-    /// 不送任何引擎，直接提示「超過本機長文上限」（沒有 key，或手動鎖定 Apple）。
+    /// 不送任何引擎，直接提示「超過本機長文上限」（沒有 key，或僅限本機）。
     TooLong,
 }
 
 fn length_route(pref: EnginePref, src: &str, tgt: &str, chars: usize, has_mt_key: bool) -> LengthRoute {
-    // 手動指定 MT 照 MT 規則走；其他方向（→繁中等）不受影響。
-    if pref == EnginePref::Mt || !cjk_to_latin(src, tgt) || chars <= LOCAL_MAX_CJK_TO_LATIN {
+    // 手動指定 MT 照 MT 規則走；雲端優先本來就先送 MT（失敗退回本機時由 `cloud_fallback_blocking` 套同一個上限）；
+    // 其他方向（→繁中等）不受影響。
+    if matches!(pref, EnginePref::Mt | EnginePref::CloudFirst)
+        || !cjk_to_latin(src, tgt)
+        || chars <= LOCAL_MAX_CJK_TO_LATIN
+    {
         return LengthRoute::Normal;
     }
     match pref {
-        EnginePref::Auto if has_mt_key => LengthRoute::MtOnly,
-        // 沒有 key；或手動鎖定 Apple（有 key 也不可自動送雲端）。
+        EnginePref::LocalFirst if has_mt_key => LengthRoute::MtOnly,
+        // 沒有 key；或僅限本機（有 key 也不可送雲端）。
         _ => LengthRoute::TooLong,
     }
 }
 
-/// 原文已經是目標語言（例如中文原文反轉到繁中）、又不能送 MT（沒有 key，或手動鎖定 Apple）：
+/// 原文已經是目標語言（例如中文原文反轉到繁中）、又不能送 MT（沒有 key，或僅限本機）：
 /// 不顯示「尚未設定 key」，改說「原文已經是○○，不需要翻譯」（實機驗收 7.3，Glance 與 Workbench 一致）。
-/// 有 key 時照 D14 交給 MT（例如繁簡轉換）。
+/// 有 key 時照 D14 交給 MT（例如繁簡轉換）；雲端優先時 MT 失敗也是這句（`cloud_fallback_blocking`）。
 fn same_language_error(pref: EnginePref, src: &str, tgt: &str, has_mt_key: bool) -> Option<RouteError> {
-    let mt_allowed = pref != EnginePref::Apple && has_mt_key;
-    (base_lang(src) == base_lang(tgt) && !mt_allowed).then(|| RouteError {
-        engine: Engine::AppleTranslation,
-        error: ProviderError::SameLanguage(tgt.to_string()),
-    })
+    let mt_allowed = pref != EnginePref::LocalOnly && has_mt_key;
+    (base_lang(src) == base_lang(tgt) && !mt_allowed)
+        .then(|| RouteError::new(Engine::AppleTranslation, ProviderError::SameLanguage(tgt.to_string())))
 }
 
-fn too_long_error() -> RouteError {
+/// 超過本機長文上限。`local_only`：設定為僅限本機（訊息不能叫人「填入 API Key 解鎖」，10.2.4）。
+fn too_long_error(local_only: bool) -> RouteError {
     log::info!("text over local long-text limit for this direction; not sent to any engine");
-    RouteError { engine: Engine::AppleTranslation, error: ProviderError::TooLongForLocal }
+    RouteError::new(Engine::AppleTranslation, ProviderError::TooLongForLocal { local_only })
 }
 
 /// 一層：可用才跑；沒成功就記一筆 Attempt。log 只記引擎、狀態代號、毫秒。
@@ -753,9 +823,7 @@ pub async fn apple_translation_only(src: &str, tgt: &str, text: &str) -> Result<
     let (s, t, x) = (src.to_string(), tgt.to_string(), text.to_string());
     tauri::async_runtime::spawn_blocking(move || apple_only_blocking(&SystemApple, &s, &t, &x))
         .await
-        .unwrap_or_else(|_| {
-            Err(RouteError { engine: Engine::AppleTranslation, error: ProviderError::Unavailable("join") })
-        })
+        .unwrap_or_else(|_| Err(RouteError::new(Engine::AppleTranslation, ProviderError::Unavailable("join"))))
         .map(|tr| tr.text)
 }
 
@@ -808,7 +876,7 @@ fn preview_blocking(backend: &impl AppleBackend, src: &str, tgt: &str, text: &st
 }
 
 /// 預覽沒拿到 Apple 譯文之後要不要送 MT（純邏輯）：只在完整翻譯本來就會走 MT 時才送——
-/// Apple Translation 不可用、「自動」模式且有 key（手動鎖定 Apple 不送；手動 MT 在更前面就直接走 MT）。
+/// Apple Translation 不可用、本機優先且有 key（僅限本機不送；雲端優先不走預覽；手動 MT 在更前面就直接走 MT）。
 #[derive(Debug, PartialEq, Eq)]
 enum PreviewNext {
     Mt,
@@ -818,14 +886,14 @@ enum PreviewNext {
 
 fn preview_next(outcome: &Preview, pref: EnginePref, has_mt_key: bool) -> PreviewNext {
     match outcome {
-        Preview::Unavailable(_) if pref == EnginePref::Auto && has_mt_key => PreviewNext::Mt,
+        Preview::Unavailable(_) if pref == EnginePref::LocalFirst && has_mt_key => PreviewNext::Mt,
         _ => PreviewNext::NoPreview,
     }
 }
 
 /// 預覽結果是不是最終結果（issues #29）：完整翻譯也只會得到同一個結果時，Workbench 就不再送完整翻譯。
 /// 本機優先：MT 回傳（完整翻譯也只會打同一個 MT），或 Apple 快速模式且完整翻譯也只跑快速模式。
-/// 雲端優先（計畫 2.1）接上時在這裡加分支。
+/// 雲端優先不經過這裡：預覽直接跑完整路由、一律是最終結果（`translate_preview`）。
 fn preview_final(origin: Origin, same_as_full: bool) -> bool {
     match origin {
         Origin::Mt => true,
@@ -834,9 +902,15 @@ fn preview_final(origin: Origin, same_as_full: bool) -> bool {
     }
 }
 
+/// Workbench 的「預覽」是不是直接跑完整路由（Kim 2026-12-14 Q2）：雲端優先時單段——停頓 0.4 秒就送雲端優先的
+/// 完整路由，結果（含失敗）就是最終結果，不跑本機預覽、不跑 1.5 秒的第二段、不標「· 預覽」。
+pub fn preview_is_full_route(pref: EnginePref, has_key: bool) -> bool {
+    pref.with_key(has_key) == EnginePref::CloudFirst
+}
+
 /// Workbench 打字預覽入口：Apple Translation 快速模式；完整翻譯本來就會走 MT 時才用 MT。
 /// 不跑裝置端模型、不送 highFidelity。先判斷長度與方向：超過本機長文上限又不能送 MT 時直接回提示，不先閃出預覽。
-/// 手動指定 MT 只走 MT；手動鎖定 Apple 不送 MT。
+/// 手動指定 MT 只走 MT；僅限本機不送 MT。雲端優先見 `preview_is_full_route`。
 /// 回傳 (結果, 是否為最終結果)；最終結果見 `preview_final`。
 pub async fn translate_preview(
     settings: &Settings,
@@ -846,11 +920,15 @@ pub async fn translate_preview(
     client: &reqwest::Client,
     text: &str,
 ) -> Result<(Routed, bool), RouteError> {
+    if preview_is_full_route(pref, api_key.is_some()) {
+        return translate_routed(settings, pref, provider, api_key, client, text).await.map(|r| (r, true));
+    }
+    let pref = pref.with_key(api_key.is_some());
     let src = detect_source(text);
     let tgt = resolve_direction(settings, &src);
     let mut attempts = Vec::new();
     match length_route(pref, &src, &tgt, text.chars().count(), api_key.is_some()) {
-        LengthRoute::TooLong => return Err(too_long_error()),
+        LengthRoute::TooLong => return Err(too_long_error(pref == EnginePref::LocalOnly)),
         LengthRoute::MtOnly => {}
         LengthRoute::Normal if pref == EnginePref::Mt => {}
         LengthRoute::Normal => {
@@ -869,10 +947,8 @@ pub async fn translate_preview(
                 Preview::NoFastMode => {}
             }
             if next == PreviewNext::NoPreview {
-                return Err(pick_error(attempts).unwrap_or(RouteError {
-                    engine: Engine::AppleTranslation,
-                    error: ProviderError::Unavailable("no_preview"),
-                }));
+                return Err(pick_error(attempts)
+                    .unwrap_or(RouteError::new(Engine::AppleTranslation, ProviderError::Unavailable("no_preview"))));
             }
         }
     }
@@ -889,7 +965,7 @@ pub async fn translate_preview(
 }
 
 /// 依設定解析目標並翻譯。Glance 與 Workbench 共用此入口。
-/// `api_key` 為 None 表示 MT 沒設 key（只試 Apple 兩層）。
+/// `api_key` 為 None 表示 MT 沒設 key（只試 Apple 兩層；雲端優先也退成本機優先）。
 pub async fn translate_routed(
     settings: &Settings,
     pref: EnginePref,
@@ -898,6 +974,7 @@ pub async fn translate_routed(
     client: &reqwest::Client,
     text: &str,
 ) -> Result<Routed, RouteError> {
+    let pref = pref.with_key(api_key.is_some());
     let src = detect_source(text);
     let tgt = resolve_direction(settings, &src);
 
@@ -905,15 +982,29 @@ pub async fn translate_routed(
     if let Some(e) = same_language_error(pref, &src, &tgt, api_key.is_some()) {
         return Err(e);
     }
+
+    // 雲端優先（Kim 2026-12-14）：先送 MT；任何錯誤都退回完整的本機流程。
+    if pref == EnginePref::CloudFirst {
+        // 成功就直接回（不必進 blocking 執行緒）；失敗才交給 `cloud_first_outcome` 退回本機。
+        let mt = match try_mt(provider, api_key, client, text, &src, &tgt).await {
+            Ok(routed) => return Ok(routed),
+            Err(attempt) => Err(attempt),
+        };
+        let (s, t, x) = (src, tgt, text.to_string());
+        return tauri::async_runtime::spawn_blocking(move || cloud_first_outcome(&SystemApple, &s, &t, &x, mt))
+            .await
+            .unwrap_or_else(|_| Err(RouteError::new(Engine::AppleTranslation, ProviderError::Unavailable("join"))));
+    }
+
     let route = length_route(pref, &src, &tgt, text.chars().count(), api_key.is_some());
     if route == LengthRoute::TooLong {
-        return Err(too_long_error());
+        return Err(too_long_error(pref == EnginePref::LocalOnly));
     }
-    // 長文（中日韓→拉丁語系 > 500 字）自動模式＋有 key：直接 MT，不送本機引擎；手動指定 MT 也不跑 Apple。
+    // 長文（中日韓→拉丁語系 > 500 字）本機優先＋有 key：直接 MT，不送本機引擎；手動指定 MT 也不跑 Apple。
     if route == LengthRoute::Normal && pref != EnginePref::Mt {
         let (s, t, x) = (src.clone(), tgt.clone(), text.to_string());
-        // 手動鎖定 Apple：沒有參照時也不讓給 MT（不會送 MT）。
-        let has_mt_key = pref == EnginePref::Auto && api_key.is_some();
+        // 僅限本機：沒有參照時也不讓給 MT（不會送 MT）。
+        let has_mt_key = pref == EnginePref::LocalFirst && api_key.is_some();
         let (hit, apple_attempts) = tauri::async_runtime::spawn_blocking(move || {
             let mut attempts = Vec::new();
             let hit = apple_chain_blocking(&SystemApple, &s, &t, &x, has_mt_key, &mut attempts);
@@ -925,7 +1016,7 @@ pub async fn translate_routed(
             return Ok(routed_from(hit, src, tgt));
         }
         attempts = apple_attempts;
-        if pref == EnginePref::Apple {
+        if pref == EnginePref::LocalOnly {
             return Err(pick_error(attempts).unwrap_or_else(apple_unavailable));
         }
     }
@@ -953,8 +1044,60 @@ pub async fn translate_routed(
     Err(pick_error(attempts).expect("MT attempt always recorded"))
 }
 
+/// 雲端優先拿到 MT 結果之後（純邏輯＋注入的 Apple 後端，可單測）：成功就用，本機引擎一個都不跑；
+/// 失敗就退回本機（`cloud_fallback_blocking`），成功的結果帶退回提示（Q3／Q4）。
+fn cloud_first_outcome(
+    backend: &(impl AppleBackend + Sync),
+    src: &str,
+    tgt: &str,
+    text: &str,
+    mt: Result<Routed, Attempt>,
+) -> Result<Routed, RouteError> {
+    let mt_failure = match mt {
+        Ok(routed) => return Ok(routed),
+        Err(attempt) => attempt,
+    };
+    let notice = mt_failure.error.cloud_fallback_notice(mt_failure.engine.display_name());
+    log::warn!(
+        "cloud-first: {} failed ({}); falling back to local engines",
+        mt_failure.engine.code(),
+        mt_failure.error.log_code()
+    );
+    cloud_fallback_blocking(backend, src, tgt, text, mt_failure)
+        .map(|hit| Routed { fallback_notice: Some(notice), ..routed_from(hit, src.to_string(), tgt.to_string()) })
+}
+
+/// 雲端優先、MT 失敗之後的本機流程（純邏輯＋注入的 Apple 後端，可單測）：當作「沒有 key」跑完整本機流程——
+/// Apple Translation 能比對就照常同時翻＋比對（注入防線完整），沒有參照才標「Apple AI（未經比對）」（Q4）。
+/// - 同語言：「原文已經是○○，不需要翻譯」（7.3 現行規則，沒有 key 時同一句）。
+/// - 中日韓→拉丁語系超過 500 字：照 #24 不送本機（系統翻譯佇列保護），回雲端＋本機的合併訊息。
+/// - 本機也失敗：以雲端的錯誤為主，本機原因接在後面（10.2.3）。
+fn cloud_fallback_blocking(
+    backend: &(impl AppleBackend + Sync),
+    src: &str,
+    tgt: &str,
+    text: &str,
+    mt_failure: Attempt,
+) -> Result<Hit, RouteError> {
+    let cloud = RouteError::new(mt_failure.engine, mt_failure.error);
+    if let Some(e) = same_language_error(EnginePref::LocalFirst, src, tgt, false) {
+        return Err(e);
+    }
+    if length_route(EnginePref::LocalFirst, src, tgt, text.chars().count(), false) == LengthRoute::TooLong {
+        return Err(RouteError { local: Some(Box::new(too_long_error(false))), ..cloud });
+    }
+    let mut attempts = Vec::new();
+    match apple_chain_blocking(backend, src, tgt, text, false, &mut attempts) {
+        Some(hit) => Ok(hit),
+        None => {
+            let local = pick_error(attempts).unwrap_or_else(apple_unavailable);
+            Err(RouteError { local: Some(Box::new(local)), ..cloud })
+        }
+    }
+}
+
 fn apple_unavailable() -> RouteError {
-    RouteError { engine: Engine::AppleTranslation, error: ProviderError::Unsupported }
+    RouteError::new(Engine::AppleTranslation, ProviderError::Unsupported)
 }
 
 /// 最後一層 MT（有 key 才有）。沒成功回一筆 Attempt。
@@ -970,8 +1113,15 @@ async fn try_mt(
     let Some(key) = api_key else {
         return Err(Attempt { engine: mt, error: ProviderError::MissingKey, ran: false });
     };
+    // 縱深防禦（紅線：送出前先過濾）：路由層是唯一呼叫 MT 的入口。Glance／Workbench 在進路由前已經擋過機密，
+    // 這裡再擋一次，雲端優先之後送雲端的次數變多，任何新入口漏掉過濾也不會外送。
+    if matches!(crate::monitor::filter::classify(text), crate::monitor::filter::Classification::Secret) {
+        log::warn!("engine {} skipped: text looks like a secret", mt.code());
+        return Err(Attempt { engine: mt, error: ProviderError::Unavailable("secret"), ran: false });
+    }
     match providers::translate(provider, client, key, text, tgt).await {
         Ok(tr) => Ok(Routed {
+            fallback_notice: None,
             text: tr.text,
             // provider 有偵測就用它的（較準），否則用本機判斷。
             detected_source: tr.detected_source.or(Some(src.to_string())),
@@ -989,14 +1139,15 @@ async fn try_mt(
 }
 
 /// 有 key 但 MT 失敗（例如離線）時，要不要退回「Apple AI（未經比對）」（Kim 2026-12-13）。
-/// 只在自動模式、且模型是因為「沒有參照」才被讓給 MT 時才退回；使用者手動指定 Google／DeepL
+/// 只在本機優先、且模型是因為「沒有參照」才被讓給 MT 時才退回；使用者手動指定 Google／DeepL
 /// 就直接報錯。回傳 Some(缺語言包)。
 fn unverified_ai_fallback(pref: EnginePref, attempts: &[Attempt]) -> Option<bool> {
+    // 只留給本機優先（雲端優先失敗時走 `cloud_fallback_blocking` 的完整本機流程）。
     let mt_failed = attempts.last().is_some_and(|a| matches!(a.engine, Engine::Mt(_)) && a.ran);
     let held_for_mt = attempts
         .iter()
         .any(|a| a.engine == Engine::AppleFm && matches!(a.error, ProviderError::Unavailable("no_reference")));
-    (pref == EnginePref::Auto && mt_failed && held_for_mt).then(|| {
+    (pref == EnginePref::LocalFirst && mt_failed && held_for_mt).then(|| {
         attempts
             .iter()
             .any(|a| a.engine == Engine::AppleTranslation && matches!(a.error, ProviderError::NotInstalled))
@@ -1033,6 +1184,7 @@ fn unverified_ai_blocking(
 
 fn routed_from(hit: Hit, src: String, tgt: String) -> Routed {
     Routed {
+        fallback_notice: None,
         text: hit.tr.text,
         detected_source: hit.tr.detected_source,
         target_lang: tgt,
@@ -1370,13 +1522,13 @@ mod tests {
         let mut attempts = Vec::new();
         assert!(apple_chain_blocking(&f, "en", "zh-TW", &long, true, &mut attempts).is_none());
         attempts.push(Attempt { engine: Engine::Mt(Provider::Google), error: ProviderError::Network("offline".into()), ran: true });
-        assert_eq!(unverified_ai_fallback(EnginePref::Auto, &attempts), None);
+        assert_eq!(unverified_ai_fallback(EnginePref::LocalFirst, &attempts), None);
         // AI 上限以內照舊退回（2.5 不變）
         let f = fake(OK, (Err(ProviderError::NotInstalled), Ok("x")));
         let mut attempts = Vec::new();
         assert!(apple_chain_blocking(&f, "en", "zh-TW", "Meet at 3pm.", true, &mut attempts).is_none());
         attempts.push(Attempt { engine: Engine::Mt(Provider::Google), error: ProviderError::Network("offline".into()), ran: true });
-        assert_eq!(unverified_ai_fallback(EnginePref::Auto, &attempts), Some(true));
+        assert_eq!(unverified_ai_fallback(EnginePref::LocalFirst, &attempts), Some(true));
     }
 
     #[test]
@@ -1853,16 +2005,16 @@ mod tests {
         // 外部審閱第 1 條：Apple Translation 可用、只是沒快速模式 → 完整翻譯仍走本機，預覽不送 MT
         use EnginePref::*;
         for has_key in [true, false] {
-            for pref in [Auto, Apple] {
+            for pref in [LocalFirst, LocalOnly] {
                 assert_eq!(preview_next(&Preview::NoFastMode, pref, has_key), PreviewNext::NoPreview, "{pref:?} {has_key}");
             }
         }
         // Apple Translation 不可用（舊系統、缺語言包）：自動＋有 key 才 MT
         for e in [ProviderError::Unsupported, ProviderError::NotInstalled] {
             let u = Preview::Unavailable(e);
-            assert_eq!(preview_next(&u, Auto, true), PreviewNext::Mt);
-            assert_eq!(preview_next(&u, Auto, false), PreviewNext::NoPreview);
-            assert_eq!(preview_next(&u, Apple, true), PreviewNext::NoPreview, "鎖定 Apple 不送 MT");
+            assert_eq!(preview_next(&u, LocalFirst, true), PreviewNext::Mt);
+            assert_eq!(preview_next(&u, LocalFirst, false), PreviewNext::NoPreview);
+            assert_eq!(preview_next(&u, LocalOnly, true), PreviewNext::NoPreview, "鎖定 Apple 不送 MT");
         }
     }
 
@@ -1871,9 +2023,9 @@ mod tests {
         // Kim 2026-12-14：同語言（固定目標繁中、原文中文）完整翻譯本來就走 MT
         let f = fake(OK, OK);
         let p = preview(&f, "zh");
-        assert_eq!(preview_next(&p, EnginePref::Auto, true), PreviewNext::Mt, "自動＋有 key → MT");
-        assert_eq!(preview_next(&p, EnginePref::Auto, false), PreviewNext::NoPreview, "自動＋沒 key → 不預覽");
-        assert_eq!(preview_next(&p, EnginePref::Apple, true), PreviewNext::NoPreview, "鎖定 Apple → 不送 MT");
+        assert_eq!(preview_next(&p, EnginePref::LocalFirst, true), PreviewNext::Mt, "自動＋有 key → MT");
+        assert_eq!(preview_next(&p, EnginePref::LocalFirst, false), PreviewNext::NoPreview, "自動＋沒 key → 不預覽");
+        assert_eq!(preview_next(&p, EnginePref::LocalOnly, true), PreviewNext::NoPreview, "鎖定 Apple → 不送 MT");
         // 完整翻譯也是同樣讓給 MT（與預覽一致）
         let mut attempts = Vec::new();
         assert!(apple_chain_blocking(&f, "zh", "zh-TW", "今天開會", true, &mut attempts).is_none());
@@ -1907,13 +2059,13 @@ mod tests {
     fn auto_mode_falls_back_to_unverified_ai_when_mt_fails() {
         // 缺語言包、MT 離線 → 退回 AI，並提示下載語言包
         let attempts = no_reference_then_mt_failed(false, ProviderError::NotInstalled);
-        assert_eq!(unverified_ai_fallback(EnginePref::Auto, &attempts), Some(true));
+        assert_eq!(unverified_ai_fallback(EnginePref::LocalFirst, &attempts), Some(true));
         // 系統太舊（不支援）→ 退回 AI，不提示語言包
         let attempts = no_reference_then_mt_failed(false, ProviderError::Unsupported);
-        assert_eq!(unverified_ai_fallback(EnginePref::Auto, &attempts), Some(false));
+        assert_eq!(unverified_ai_fallback(EnginePref::LocalFirst, &attempts), Some(false));
         // 參照這次執行失敗、AI 譯文被讓給 MT → 一樣退回
         let attempts = no_reference_then_mt_failed(true, ProviderError::Timeout);
-        assert_eq!(unverified_ai_fallback(EnginePref::Auto, &attempts), Some(false));
+        assert_eq!(unverified_ai_fallback(EnginePref::LocalFirst, &attempts), Some(false));
     }
 
     #[test]
@@ -1932,18 +2084,18 @@ mod tests {
             att(Engine::AppleTranslation, ProviderError::Timeout, true),
             att(Engine::Mt(Provider::Google), ProviderError::Network("x".into()), true),
         ];
-        assert_eq!(unverified_ai_fallback(EnginePref::Auto, &attempts), None);
+        assert_eq!(unverified_ai_fallback(EnginePref::LocalFirst, &attempts), None);
         // 模型本身不可用 → 沒得退
         let attempts = vec![
             att(Engine::AppleFm, ProviderError::Unavailable("apple_intelligence_off"), false),
             att(Engine::AppleTranslation, ProviderError::NotInstalled, false),
             att(Engine::Mt(Provider::Google), ProviderError::Network("x".into()), true),
         ];
-        assert_eq!(unverified_ai_fallback(EnginePref::Auto, &attempts), None);
+        assert_eq!(unverified_ai_fallback(EnginePref::LocalFirst, &attempts), None);
         // 沒有 key（MT 沒真的跑）：鏈裡本來就已直接用未經比對的 AI，這裡不再重跑
         let mut attempts = no_reference_then_mt_failed(false, ProviderError::NotInstalled);
         attempts[2] = att(Engine::Mt(Provider::Google), ProviderError::MissingKey, false);
-        assert_eq!(unverified_ai_fallback(EnginePref::Auto, &attempts), None);
+        assert_eq!(unverified_ai_fallback(EnginePref::LocalFirst, &attempts), None);
     }
 
     #[test]
@@ -2070,30 +2222,30 @@ mod tests {
         use EnginePref::*;
         let n = LOCAL_MAX_CJK_TO_LATIN;
         // 自動＋有 key → MT；自動＋無 key → 提示
-        assert_eq!(length_route(Auto, "zh", "en", n + 1, true), LengthRoute::MtOnly);
-        assert_eq!(length_route(Auto, "zh", "en", n + 1, false), LengthRoute::TooLong);
+        assert_eq!(length_route(LocalFirst, "zh", "en", n + 1, true), LengthRoute::MtOnly);
+        assert_eq!(length_route(LocalFirst, "zh", "en", n + 1, false), LengthRoute::TooLong);
         // 手動鎖 Apple：有 key 也不送 MT
-        assert_eq!(length_route(Apple, "zh", "en", n + 1, true), LengthRoute::TooLong);
-        assert_eq!(length_route(Apple, "ja", "en", n + 1, false), LengthRoute::TooLong);
+        assert_eq!(length_route(LocalOnly, "zh", "en", n + 1, true), LengthRoute::TooLong);
+        assert_eq!(length_route(LocalOnly, "ja", "en", n + 1, false), LengthRoute::TooLong);
         // 手動指定 MT 照 MT 規則
         assert_eq!(length_route(Mt, "zh", "en", n + 1, true), LengthRoute::Normal);
         assert_eq!(length_route(Mt, "zh", "en", n + 1, false), LengthRoute::Normal);
         // 剛好 500 字照一般流程（301–500 走 Apple Translation highFidelity）
-        for pref in [Auto, Apple] {
+        for pref in [LocalFirst, LocalOnly] {
             assert_eq!(length_route(pref, "zh", "en", n, false), LengthRoute::Normal);
         }
         // 日／韓 → 其他拉丁語系同樣適用
-        assert_eq!(length_route(Auto, "ko", "fr", n + 1, false), LengthRoute::TooLong);
-        assert_eq!(length_route(Auto, "ja", "en", n + 1, true), LengthRoute::MtOnly);
+        assert_eq!(length_route(LocalFirst, "ko", "fr", n + 1, false), LengthRoute::TooLong);
+        assert_eq!(length_route(LocalFirst, "ja", "en", n + 1, true), LengthRoute::MtOnly);
         // 其他方向不變：→繁中、英→其他
-        assert_eq!(length_route(Auto, "en", "zh-TW", 2_000, false), LengthRoute::Normal);
-        assert_eq!(length_route(Auto, "ja", "zh-TW", 2_000, false), LengthRoute::Normal);
-        assert_eq!(length_route(Apple, "en", "fr", 2_000, true), LengthRoute::Normal);
+        assert_eq!(length_route(LocalFirst, "en", "zh-TW", 2_000, false), LengthRoute::Normal);
+        assert_eq!(length_route(LocalFirst, "ja", "zh-TW", 2_000, false), LengthRoute::Normal);
+        assert_eq!(length_route(LocalOnly, "en", "fr", 2_000, true), LengthRoute::Normal);
     }
 
     #[test]
     fn too_long_message_tells_user_how_to_proceed() {
-        let m = too_long_error().user_message(providers::Surface::Glance);
+        let m = too_long_error(false).user_message(providers::Surface::Glance);
         assert_eq!(m, "超過本機長文上限（500 字），請分段處理，或於設定填入 API Key 解鎖");
     }
 
@@ -2109,11 +2261,11 @@ mod tests {
         assert!(text.chars().count() > LOCAL_MAX_CJK_TO_LATIN);
         let s = Settings::default();
         let client = reqwest::Client::new();
-        for pref in [EnginePref::Auto, EnginePref::Apple] {
+        for pref in [EnginePref::LocalFirst, EnginePref::LocalOnly] {
             let full = tauri::async_runtime::block_on(translate_routed(&s, pref, Provider::Google, None, &client, &text));
-            assert!(matches!(full.err().map(|e| e.error), Some(ProviderError::TooLongForLocal)), "{pref:?} full");
+            assert!(matches!(full.err().map(|e| e.error), Some(ProviderError::TooLongForLocal { .. })), "{pref:?} full");
             let pv = tauri::async_runtime::block_on(translate_preview(&s, pref, Provider::Google, None, &client, &text));
-            assert!(matches!(pv.err().map(|e| e.error), Some(ProviderError::TooLongForLocal)), "{pref:?} preview");
+            assert!(matches!(pv.err().map(|e| e.error), Some(ProviderError::TooLongForLocal { .. })), "{pref:?} preview");
         }
     }
 
@@ -2124,13 +2276,13 @@ mod tests {
         let s = Settings::default();
         let client = reqwest::Client::new();
         let full = tauri::async_runtime::block_on(translate_routed(
-            &s, EnginePref::Apple, Provider::Google, Some("not-a-real-key"), &client, &text,
+            &s, EnginePref::LocalOnly, Provider::Google, Some("not-a-real-key"), &client, &text,
         ));
-        assert!(matches!(full.err().map(|e| e.error), Some(ProviderError::TooLongForLocal)));
+        assert!(matches!(full.err().map(|e| e.error), Some(ProviderError::TooLongForLocal { .. })));
         let pv = tauri::async_runtime::block_on(translate_preview(
-            &s, EnginePref::Apple, Provider::Google, Some("not-a-real-key"), &client, &text,
+            &s, EnginePref::LocalOnly, Provider::Google, Some("not-a-real-key"), &client, &text,
         ));
-        assert!(matches!(pv.err().map(|e| e.error), Some(ProviderError::TooLongForLocal)));
+        assert!(matches!(pv.err().map(|e| e.error), Some(ProviderError::TooLongForLocal { .. })));
     }
 
     // ---- 同語言＋沒有 key（實機驗收 7.3）----
@@ -2138,21 +2290,21 @@ mod tests {
     #[test]
     fn same_language_without_key_says_no_translation_needed() {
         use EnginePref::*;
-        let e = same_language_error(Auto, "zh", "zh-TW", false).expect("同語言＋沒 key");
+        let e = same_language_error(LocalFirst, "zh", "zh-TW", false).expect("同語言＋沒 key");
         assert_eq!(e.user_message(providers::Surface::Glance), "原文已經是繁體中文，不需要翻譯");
         assert_eq!(e.user_message(providers::Surface::Workbench), "原文已經是繁體中文，不需要翻譯", "兩邊一致");
         // 依目標語言動態顯示
-        let e = same_language_error(Auto, "en", "en", false).unwrap();
+        let e = same_language_error(LocalFirst, "en", "en", false).unwrap();
         assert_eq!(e.user_message(providers::Surface::Glance), "原文已經是英文，不需要翻譯");
-        let e = same_language_error(Auto, "ja", "ja", false).unwrap();
+        let e = same_language_error(LocalFirst, "ja", "ja", false).unwrap();
         assert!(e.user_message(providers::Surface::Glance).contains("日文"));
         // 鎖定 Apple：有 key 也不送 MT → 同樣提示
-        assert!(same_language_error(Apple, "zh", "zh-TW", true).is_some());
+        assert!(same_language_error(LocalOnly, "zh", "zh-TW", true).is_some());
         // 有 key（自動／手動 MT）：照 D14 交給 MT
-        assert!(same_language_error(Auto, "zh", "zh-TW", true).is_none());
+        assert!(same_language_error(LocalFirst, "zh", "zh-TW", true).is_none());
         assert!(same_language_error(Mt, "zh", "zh-CN", true).is_none());
         // 不同語言不受影響
-        assert!(same_language_error(Auto, "en", "zh-TW", false).is_none());
+        assert!(same_language_error(LocalFirst, "en", "zh-TW", false).is_none());
     }
 
     #[test]
@@ -2160,10 +2312,196 @@ mod tests {
         let s = Settings { lang_mode: LangMode::Fixed, target_lang: "zh-TW".into(), ..Settings::default() };
         let client = reqwest::Client::new();
         let r = tauri::async_runtime::block_on(translate_routed(
-            &s, EnginePref::Auto, Provider::Google, None, &client, "今天下午三點開會，請準時出席。",
+            &s, EnginePref::LocalFirst, Provider::Google, None, &client, "今天下午三點開會，請準時出席。",
         ));
         let e = r.err().expect("同語言沒 key");
         assert!(matches!(e.error, ProviderError::SameLanguage(_)));
         assert!(!e.user_message(providers::Surface::Glance).contains("API key"));
+    }
+
+    // ---- 雲端優先（Kim 2026-12-14：D14 修訂，review-bridge 10.2／11）----
+
+    #[test]
+    fn effective_pref_follows_engine_order_and_key() {
+        use EngineOrder as O;
+        use EnginePref as P;
+        assert_eq!(effective_pref(O::Auto, true), P::CloudFirst, "自動＋有 key → 雲端優先");
+        assert_eq!(effective_pref(O::Auto, false), P::LocalFirst, "自動＋沒 key → 本機優先");
+        for has_key in [true, false] {
+            assert_eq!(effective_pref(O::LocalFirst, has_key), P::LocalFirst);
+            assert_eq!(effective_pref(O::LocalOnly, has_key), P::LocalOnly, "僅限本機：有 key 也不送 MT");
+        }
+        // 舊設定檔（沒有 engine_order）＋已填 key → 雲端優先（Q1）；DeepL key 同樣算（Q7）
+        let s = Settings { provider: Provider::Deepl, deepl_key_set: true, ..Settings::default() };
+        assert_eq!(pref_for(&s), P::CloudFirst);
+        // 有 key 的是沒選的那個服務：送不出去，不算有 key
+        let s = Settings { provider: Provider::Deepl, google_key_set: true, ..Settings::default() };
+        assert_eq!(pref_for(&s), P::LocalFirst);
+        // 設定說有 key、這次卻拿不到：雲端優先退成本機優先
+        assert_eq!(P::CloudFirst.with_key(false), P::LocalFirst);
+        assert_eq!(P::CloudFirst.with_key(true), P::CloudFirst);
+        assert_eq!(P::LocalOnly.with_key(true), P::LocalOnly);
+    }
+
+    #[test]
+    fn cloud_first_does_not_prewarm_the_model() {
+        assert!(!should_prewarm(EnginePref::CloudFirst));
+        assert!(should_prewarm(EnginePref::LocalFirst));
+        assert!(should_prewarm(EnginePref::LocalOnly));
+    }
+
+    fn mt_ok() -> Routed {
+        Routed {
+            fallback_notice: None,
+            text: "雲端譯文".into(),
+            detected_source: Some("en".into()),
+            target_lang: "zh-TW".into(),
+            engine: "Google".into(),
+            origin: Origin::Mt,
+            source_lang: "en".into(),
+            pack_missing: false,
+        }
+    }
+
+    fn mt_failed(error: ProviderError) -> Result<Routed, Attempt> {
+        Err(att(Engine::Mt(Provider::Google), error, true))
+    }
+
+    fn api_err(status: u16, message: &str) -> ProviderError {
+        ProviderError::Api { status, message: message.into() }
+    }
+
+    #[test]
+    fn cloud_first_success_never_touches_local_engines() {
+        let f = fake(OK, OK);
+        let r = cloud_first_outcome(&f, "en", "zh-TW", "hello", Ok(mt_ok())).ok().unwrap();
+        assert_eq!((r.origin, r.text.as_str(), r.fallback_notice), (Origin::Mt, "雲端譯文", None));
+        assert!(f.ran.lock().unwrap().is_empty(), "MT 成功就不跑本機");
+    }
+
+    #[test]
+    fn cloud_first_falls_back_to_local_on_every_mt_error() {
+        // Q4：斷網、逾時（reqwest 逾時也是 Network）、5xx、額度用完、key 無效、看不懂回應，全部退回本機
+        let cases = [
+            (ProviderError::Network("offline".into()), "連不上 Google，已改用本機翻譯"),
+            (ProviderError::Network("operation timed out".into()), "連不上 Google，已改用本機翻譯"),
+            (api_err(503, "x"), "Google 服務暫時無法使用，已改用本機翻譯"),
+            (api_err(500, "x"), "Google 服務暫時無法使用，已改用本機翻譯"),
+            (api_err(429, "Quota exceeded"), "Google 額度已用完或請求過多，已改用本機翻譯 — 請到設定檢查"),
+            (api_err(400, "API key not valid. Please pass a valid API key."), "Google API key 無效，已改用本機翻譯 — 請到設定檢查"),
+            (api_err(403, "x"), "Google API key 無效，已改用本機翻譯 — 請到設定檢查"),
+            (ProviderError::Parse("x".into()), "Google 暫時無法使用，已改用本機翻譯"),
+        ];
+        for (error, notice) in cases {
+            let f = fake(OK, OK);
+            let code = error.log_code();
+            let r = cloud_first_outcome(&f, "en", "zh-TW", "hello", mt_failed(error)).ok().unwrap_or_else(|| panic!("{code}"));
+            assert_eq!(r.origin, Origin::Ai, "{code}：本機完整流程（AI＋比對）");
+            assert_eq!(r.fallback_notice.as_deref(), Some(notice), "{code}");
+        }
+    }
+
+    #[test]
+    fn cloud_first_fallback_keeps_the_injection_guard() {
+        // 退回本機時照常「同時翻＋事後比對」：被注入的 AI 譯文照樣換成 Apple 翻譯
+        let f = with_ll(fake((Ok(()), Ok(HIJACK)), (Ok(()), Ok(HF))), Ok("市議會在星期二開會，討論新的自行車道。幾位居民發言支持這項計畫。"));
+        let r = cloud_first_outcome(&f, "en", "zh-TW", SRC, mt_failed(ProviderError::Network("x".into()))).ok().unwrap();
+        assert_eq!((r.origin, r.text.as_str()), (Origin::Apple, HF));
+        assert!(r.fallback_notice.is_some());
+        assert!(f.engines().contains(&Engine::AppleFm) && f.at_runs().contains(&Strategy::LowLatency), "同時翻");
+    }
+
+    #[test]
+    fn cloud_first_fallback_without_reference_is_marked_unverified() {
+        // 缺語言包：沒有參照 → 「Apple AI（未經比對）」＋提示下載（當作沒有 key，不再讓給 MT）
+        let f = fake(OK, (Err(ProviderError::NotInstalled), Ok("x")));
+        let r = cloud_first_outcome(&f, "en", "zh-TW", "hello", mt_failed(ProviderError::Network("x".into()))).ok().unwrap();
+        assert_eq!((r.origin, r.pack_missing), (Origin::AiUnverified, true));
+        assert_eq!(f.engines(), vec![Engine::AppleFm]);
+    }
+
+    #[test]
+    fn cloud_first_fallback_respects_the_local_long_text_limit() {
+        // #24：中日韓→拉丁語系超過 500 字，雲端失敗也不送本機（系統翻譯佇列保護），回合併訊息
+        let f = fake(OK, OK);
+        let text = zh_long();
+        let e = cloud_first_outcome(&f, "zh", "en", &text, mt_failed(ProviderError::Network("x".into()))).err().unwrap();
+        assert!(f.ran.lock().unwrap().is_empty(), "不送任何本機引擎");
+        assert!(e.is_too_long_for_local());
+        assert_eq!(e.engine, Engine::Mt(Provider::Google), "以雲端錯誤為主");
+        assert_eq!(e.user_message(providers::Surface::Glance), "連不上 Google，本機一次最多翻 500 字 — 請檢查網路或分段處理");
+        // 301–500 字照本機規則（highFidelity），不受影響
+        let f = fake(OK, (Ok(()), Ok("Translated text here.")));
+        let mid = "字".repeat(LOCAL_MAX_CJK_TO_LATIN);
+        let r = cloud_first_outcome(&f, "zh", "en", &mid, mt_failed(ProviderError::Network("x".into()))).ok().unwrap();
+        assert_eq!(r.origin, Origin::Apple);
+        assert_eq!(f.at_runs(), vec![Strategy::HighFidelity]);
+        // 長文翻繁中：退回本機照 #24 用快速模式
+        let f = with_ll(fake(OK, (Ok(()), Ok("高品質"))), Ok("快速"));
+        let long_en = "a".repeat(fm_max_chars("en", "zh-TW") + 1);
+        let r = cloud_first_outcome(&f, "en", "zh-TW", &long_en, mt_failed(ProviderError::Network("x".into()))).ok().unwrap();
+        assert_eq!(r.text, "快速");
+    }
+
+    #[test]
+    fn cloud_first_same_language_mt_failure_says_no_translation_needed() {
+        let f = fake(OK, OK);
+        let e = cloud_first_outcome(&f, "zh", "zh-TW", "今天開會", mt_failed(ProviderError::Network("x".into()))).err().unwrap();
+        assert_eq!(e.user_message(providers::Surface::Glance), "原文已經是繁體中文，不需要翻譯");
+        assert!(f.ran.lock().unwrap().is_empty());
+        // 有 key 的雲端優先：同語言照 D14 先交給 MT（繁簡轉換等）
+        assert!(same_language_error(EnginePref::CloudFirst, "zh", "zh-TW", true).is_none());
+    }
+
+    #[test]
+    fn cloud_first_both_failing_reports_the_cloud_cause_first() {
+        let f = fake((Err(ProviderError::Unavailable("apple_intelligence_off")), Ok("x")), (Err(ProviderError::NotInstalled), Ok("x")));
+        let e = cloud_first_outcome(&f, "en", "zh-TW", "hello", mt_failed(api_err(401, "x"))).err().unwrap();
+        assert_eq!(e.engine, Engine::Mt(Provider::Google));
+        let m = e.user_message(providers::Surface::Glance);
+        assert!(m.starts_with("Google API key 無效 — 請到設定檢查；本機也無法翻譯："), "{m}");
+        assert!(m.contains("語言包"), "{m}");
+    }
+
+    #[test]
+    fn cloud_first_long_text_goes_straight_to_mt() {
+        // 有網路時長文直接 MT，不受本機 500 字上限（仍受 2,000 字截斷，在過濾層）
+        let n = LOCAL_MAX_CJK_TO_LATIN + 1;
+        assert_eq!(length_route(EnginePref::CloudFirst, "zh", "en", n, true), LengthRoute::Normal);
+    }
+
+    #[test]
+    fn local_only_never_sends_mt() {
+        assert_eq!(effective_pref(EngineOrder::LocalOnly, true), EnginePref::LocalOnly);
+        // 長文、同語言：有 key 也直接回提示（不送 MT）；預覽不送 MT
+        assert_eq!(length_route(EnginePref::LocalOnly, "zh", "en", LOCAL_MAX_CJK_TO_LATIN + 1, true), LengthRoute::TooLong);
+        assert!(same_language_error(EnginePref::LocalOnly, "zh", "zh-TW", true).is_some());
+        assert_eq!(preview_next(&Preview::Unavailable(ProviderError::NotInstalled), EnginePref::LocalOnly, true), PreviewNext::NoPreview);
+        assert_eq!(unverified_ai_fallback(EnginePref::LocalOnly, &no_reference_then_mt_failed(false, ProviderError::NotInstalled)), None);
+        // 長文提示不叫人填 key
+        let text = zh_long();
+        let s = Settings::default();
+        let client = reqwest::Client::new();
+        let e = tauri::async_runtime::block_on(translate_routed(
+            &s, EnginePref::LocalOnly, Provider::Google, Some("not-a-real-key"), &client, &text,
+        ))
+        .err()
+        .unwrap();
+        assert!(matches!(e.error, ProviderError::TooLongForLocal { local_only: true }));
+        assert!(!e.user_message(providers::Surface::Glance).contains("API Key"));
+    }
+
+    #[test]
+    fn secrets_are_never_sent_to_mt_even_in_cloud_first() {
+        // 縱深防禦：就算有入口漏了過濾，路由層唯一的 MT 入口也不送（測試用明顯假造的 key 樣式）
+        let client = reqwest::Client::new();
+        for secret in ["AIzaFAKEFAKEFAKEFAKEFAKEFAKEFAKE000", "sk-FAKE-not-a-real-key-000"] {
+            let r = tauri::async_runtime::block_on(try_mt(
+                Provider::Google, Some("not-a-real-key"), &client, secret, "en", "zh-TW",
+            ));
+            let a = r.err().expect("blocked");
+            assert!(!a.ran, "沒有送出");
+            assert!(matches!(a.error, ProviderError::Unavailable("secret")));
+        }
     }
 }

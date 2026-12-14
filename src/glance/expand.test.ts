@@ -15,6 +15,7 @@ describe("expandPayload", () => {
         origin: "apple",
         source_lang: "en",
         pack_missing: false,
+        fallback_notice: null,
       }),
     ).toEqual({ original: "Hello", translated: "你好", targetLang: "zh-TW", origin: "apple", engine: "Apple 翻譯" });
   });
@@ -31,6 +32,7 @@ describe("expandPayload", () => {
       origin: "mt",
       source_lang: "zh",
       pack_missing: false,
+      fallback_notice: null,
     });
     expect(p?.origin).toBe("mt");
     expect(p?.engine).toBe("Google");

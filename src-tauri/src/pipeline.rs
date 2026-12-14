@@ -40,6 +40,8 @@ pub enum GlanceMsg {
         /// 本機判斷的來源語言（「改用 Apple 翻譯」重翻用）。
         source_lang: String,
         pack_missing: bool,
+        /// 雲端優先時 MT 失敗、改用本機翻譯的提示（Q3），譯文下方小字。
+        fallback_notice: Option<String>,
     },
     Secret,
     Error {
@@ -51,6 +53,8 @@ pub struct PipelineState {
     request_seq: AtomicU64,
     cache: Mutex<Vec<(u64, Routed)>>,
     client: reqwest::Client,
+    /// 雲端優先送 MT 用（連線上限 3 秒，Q6）。
+    cloud_client: reqwest::Client,
 }
 
 impl PipelineState {
@@ -59,6 +63,7 @@ impl PipelineState {
             request_seq: AtomicU64::new(0),
             cache: Mutex::new(Vec::new()),
             client: providers::http_client(),
+            cloud_client: providers::http_client_cloud_first(),
         }
     }
 
@@ -81,10 +86,13 @@ impl PipelineState {
     }
 }
 
-/// 引擎偏好（D14）。目前只有「自動」；設定頁可手動指定引擎後（計畫 2.1）改成讀設定。
-const ENGINE_PREF: router::EnginePref = router::EnginePref::Auto;
+/// 結果要不要寫入快取：雲端優先時 MT 失敗、退回本機的結果不寫（Q3），網路恢復後再複製同一段會重新走雲端。
+fn should_cache(routed: &Routed) -> bool {
+    routed.fallback_notice.is_none()
+}
 
 /// 快取鍵：把「決定路由結果的設定」納入（同一段文字在不同配對/目標/引擎偏好下結果不同）。
+/// 引擎偏好用實際生效的偏好（`router::pref_for`）：填 key、清 key 或改翻譯順序後不會拿到舊結果。
 fn cache_key(engine_pref: &str, provider: Provider, routing_sig: &str, text: &str) -> u64 {
     let mut h = DefaultHasher::new();
     engine_pref.hash(&mut h);
@@ -175,10 +183,11 @@ fn show(app: &AppHandle, msg: GlanceMsg) {
 fn translate_and_show(app: &AppHandle, text: String, truncated: bool) {
     let settings = app.state::<SettingsState>().snapshot();
     let provider = settings.provider;
+    let pref = router::pref_for(&settings);
     let state = app.state::<PipelineState>();
 
     let sig = routing_signature(&settings);
-    let key = cache_key(ENGINE_PREF.code(), provider, &sig, &text);
+    let key = cache_key(pref.code(), provider, &sig, &text);
     if let Some(hit) = state.cache_get(key) {
         log::info!("cache hit, showing stored translation");
         show(
@@ -193,6 +202,7 @@ fn translate_and_show(app: &AppHandle, text: String, truncated: bool) {
                 origin: hit.origin,
                 source_lang: hit.source_lang,
                 pack_missing: hit.pack_missing,
+                fallback_notice: None,
             },
         );
         return;
@@ -219,19 +229,21 @@ fn translate_and_show(app: &AppHandle, text: String, truncated: bool) {
     );
 
     let request_id = state.request_seq.fetch_add(1, Ordering::SeqCst) + 1;
-    let client = state.client.clone();
+    let client = if pref == router::EnginePref::CloudFirst { state.cloud_client.clone() } else { state.client.clone() };
     let app2 = app.clone();
 
     tauri::async_runtime::spawn(async move {
-        let outcome = run_translation(&settings, provider, &client, api_key.as_deref(), &text).await;
+        let outcome = run_translation(&settings, pref, provider, &client, api_key.as_deref(), &text).await;
         let state = app2.state::<PipelineState>();
         if state.request_seq.load(Ordering::SeqCst) != request_id {
             return; // 已有更新的觸發，丟棄這筆結果
         }
         match outcome {
             Ok(routed) => {
-                state.cache_put(key, routed.clone());
-                // 使用者已按 Esc 關掉就不要再彈回來；結果已入快取。
+                if should_cache(&routed) {
+                    state.cache_put(key, routed.clone());
+                }
+                // 使用者已按 Esc 關掉就不要再彈回來；結果已入快取（退回本機的除外）。
                 if !glance::is_visible(&app2) {
                     return;
                 }
@@ -259,6 +271,7 @@ fn translate_and_show(app: &AppHandle, text: String, truncated: bool) {
                         origin: routed.origin,
                         source_lang: routed.source_lang,
                         pack_missing: routed.pack_missing,
+                        fallback_notice: routed.fallback_notice,
                     },
                 );
                 glance::touch_idle(&app2);
@@ -328,6 +341,7 @@ pub async fn glance_use_apple(
 
 async fn run_translation(
     settings: &Settings,
+    pref: router::EnginePref,
     provider: Provider,
     client: &reqwest::Client,
     api_key: Option<&str>,
@@ -335,13 +349,14 @@ async fn run_translation(
 ) -> Result<Routed, String> {
     // 診斷用：記模式 / 字元數，不記內容（紅線）。引擎選擇的每一步由 router log。
     log::info!(
-        "translating (mode={:?}, {} chars, mt_key={})",
+        "translating (mode={:?}, {} chars, mt_key={}, pref={})",
         settings.lang_mode,
         text.chars().count(),
-        api_key.is_some()
+        api_key.is_some(),
+        pref.code()
     );
     let started = Instant::now();
-    match router::translate_routed(settings, ENGINE_PREF, provider, api_key, client, text).await {
+    match router::translate_routed(settings, pref, provider, api_key, client, text).await {
         Ok(routed) => {
             // 紅線：只 log 統計值，不 log 內容。
             log::info!(
@@ -395,6 +410,7 @@ mod tests {
     /// 造一個可辨識的 Routed（用 text 當標記，方便斷言取回的是哪一筆）。
     fn routed(marker: &str) -> Routed {
         Routed {
+            fallback_notice: None,
             text: marker.into(),
             detected_source: None,
             target_lang: "zh-TW".into(),
@@ -501,6 +517,27 @@ mod tests {
     }
 
     #[test]
+    fn cache_key_follows_the_effective_engine_pref() {
+        // 填 key／清 key、改翻譯順序 → 生效的偏好不同 → 不會拿到舊結果
+        let no_key = Settings::default();
+        let with_key = Settings { google_key_set: true, ..Settings::default() };
+        let local_only = Settings { engine_order: router::EngineOrder::LocalOnly, ..with_key.clone() };
+        let k = |s: &Settings| cache_key(router::pref_for(s).code(), s.provider, &routing_signature(s), "hello");
+        assert_ne!(k(&no_key), k(&with_key));
+        assert_ne!(k(&with_key), k(&local_only));
+        // 沒 key 的自動＝本機優先：與手動選本機優先同一個結果
+        let local_first = Settings { engine_order: router::EngineOrder::LocalFirst, ..Settings::default() };
+        assert_eq!(k(&no_key), k(&local_first));
+    }
+
+    #[test]
+    fn local_fallback_results_are_not_cached() {
+        assert!(should_cache(&routed("google")));
+        let fallback = Routed { fallback_notice: Some("連不上 Google，已改用本機翻譯".into()), ..routed("local") };
+        assert!(!should_cache(&fallback), "退回本機的結果不寫入快取（Q3）");
+    }
+
+    #[test]
     fn cache_key_differs_by_text() {
         let a = cache_key("auto", Provider::Google, "fixed:zh-TW", "hello");
         let b = cache_key("auto", Provider::Google, "fixed:zh-TW", "world");
@@ -576,6 +613,7 @@ mod tests {
             origin: router::Origin::Apple,
             source_lang: "en".into(),
             pack_missing: false,
+            fallback_notice: None,
         };
         let e = expandable_of(&result).expect("result can expand");
         assert_eq!((e.original.as_str(), e.translated.as_str(), e.target_lang.as_str()), ("Hello", "你好", "zh-TW"));

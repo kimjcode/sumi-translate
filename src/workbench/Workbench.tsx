@@ -29,6 +29,13 @@ import {
 } from "./retranslate";
 import { dictCacheKey, flipTarget, pairingFromSettings } from "./direction";
 import { Origin, originLabel } from "../glance/origin";
+import {
+  EnginePref,
+  prefFromSettings,
+  providerName,
+  retranslateTooltip,
+  translatingStatus,
+} from "../components/engineOrder";
 import "./Workbench.css";
 
 const NARROW_BREAKPOINT = 520;
@@ -50,6 +57,12 @@ export default function Workbench() {
   const [source, setSource] = useState<{ origin: Origin; engine: string; preview: boolean } | null>(null);
   const [langMode, setLangMode] = useState<LangMode>("pairing");
   const [pair, setPair] = useState<{ my: string; counterpart: string } | null>(null);
+  // 生效的引擎偏好與雲端服務名（「重新翻譯」提示、狀態列用；實際路由由後端決定）。ref 給 useCallback 內讀最新值。
+  const [engine, setEngine] = useState<{ pref: EnginePref; provider: string }>({
+    pref: "local_first",
+    provider: "Google",
+  });
+  const engineRef = useRef(engine);
   // 「反轉方向」選定的目標（null＝自動判斷）。ref 給 useCallback 內讀最新值。
   const [override, setOverride] = useState<string | null>(null);
   const overrideRef = useRef<string | null>(null);
@@ -75,6 +88,9 @@ export default function Workbench() {
       const { langMode, pair } = pairingFromSettings(s);
       setLangMode(langMode);
       setPair(pair);
+      const next = { pref: prefFromSettings(s), provider: providerName(s.provider) };
+      engineRef.current = next;
+      setEngine(next);
     });
   };
 
@@ -186,7 +202,7 @@ export default function Workbench() {
   const retranslate = useCallback(
     (text: string, mode: WbMode): Promise<WbTranslation> => {
       const myRev = rev.current;
-      if (mode === "full") setStatus("AI 翻譯中…");
+      if (mode === "full") setStatus(translatingStatus(engineRef.current.pref));
       return api.workbenchTranslate(text, mode, overrideRef.current).then((res: WbTranslation) => {
         if (!shouldApply(mode, myRev, rev.current, fullShownRev.current)) return res;
         if (mode === "full") fullShownRev.current = myRev;
@@ -197,7 +213,8 @@ export default function Workbench() {
             setTranslated(res.translated);
             setTargetLang(res.target_lang); // 配對模式：反映解析後的方向
             setSource({ origin: res.origin, engine: res.engine, preview: mode === "preview" && !final });
-            setStatus(truncationNote(res.truncated) ?? "");
+            // 雲端優先退回本機的提示（Q3）＋截斷提示
+            setStatus([res.notice, truncationNote(res.truncated)].filter(Boolean).join("　"));
             break;
           case "secret":
             setTranslated("");
@@ -220,8 +237,9 @@ export default function Workbench() {
           case "error":
             // 失敗也更新方向標示（實機驗收 7.3），避免停在舊方向。
             setTargetLang(res.target_lang);
-            // 預覽失敗（例如沒有 Apple Translation 也沒有 key）不打擾，等停頓後的完整翻譯回報。
-            if (mode === "full") setStatus(res.message);
+            // 本機優先的預覽失敗（例如沒有 Apple Translation 也沒有 key）不打擾，等停頓後的完整翻譯回報；
+            // 雲端優先的單段預覽失敗就是最終結果（後端 final），照樣顯示。
+            if (mode === "full" || res.final) setStatus(res.message);
             break;
         }
         return res;
@@ -464,7 +482,7 @@ export default function Workbench() {
             className="wb-copy"
             onClick={onAiNow}
             disabled={!original.trim()}
-            title="不等停頓，立刻用 Apple AI 模型翻譯（與 Apple 翻譯比對）"
+            title={retranslateTooltip(engine.pref, engine.provider)}
           >
             重新翻譯
           </button>
