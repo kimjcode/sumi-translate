@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { Settings } from "../services/api";
-import { effectivePref, prefFromSettings, retranslateTooltip, translatingStatus } from "./engineOrder";
+import {
+  deeplFreeNote,
+  effectivePref,
+  ENGINE_ORDER_OPTIONS,
+  engineOrderHint,
+  engineOrderSummary,
+  keyHint,
+  prefFromSettings,
+  retranslateTooltip,
+  translatingStatus,
+} from "./engineOrder";
 
 const base: Settings = {
   provider: "google",
@@ -44,5 +54,34 @@ describe("重新翻譯按鈕（Q5）", () => {
   it("雲端優先時狀態列不寫「AI」", () => {
     expect(translatingStatus("cloud_first")).toBe("翻譯中…");
     expect(translatingStatus("local_first")).toBe("AI 翻譯中…");
+  });
+});
+
+describe("設定頁翻譯順序說明", () => {
+  it("三個選項，自動是預設建議", () => {
+    expect(ENGINE_ORDER_OPTIONS.map((o) => o.value)).toEqual(["auto", "local_first", "local_only"]);
+    expect(ENGINE_ORDER_OPTIONS[0].label).toContain("建議");
+  });
+  it("選項說明帶入目前選的服務名", () => {
+    expect(engineOrderHint("auto", "DeepL")).toContain("DeepL");
+    expect(engineOrderHint("local_first", "Google")).toContain("Google");
+    expect(engineOrderHint("local_only", "Google")).toContain("絕不送到雲端");
+  });
+  it("目前狀態講清楚剪貼簿會不會送出", () => {
+    expect(engineOrderSummary("auto", true, "Google")).toContain("剪貼簿文字會送到 Google");
+    expect(engineOrderSummary("auto", false, "Google")).toContain("不會送出");
+    expect(engineOrderSummary("local_first", true, "DeepL")).toContain("只有本機翻不了時");
+    expect(engineOrderSummary("local_first", false, "Google")).toContain("不會送出");
+    for (const k of [true, false]) expect(engineOrderSummary("local_only", k, "Google")).toContain("不會送出");
+  });
+  it("key 欄位旁說明：自動時填 key 會優先送雲端", () => {
+    expect(keyHint("auto", "Google")).toContain("優先把剪貼簿文字送到 Google");
+    expect(keyHint("local_only", "Google")).not.toContain("送到");
+  });
+  it("DeepL 免費層提醒放在翻譯順序旁；僅限本機或 Google 不顯示", () => {
+    expect(deeplFreeNote("deepl", "auto")).toContain("免費層");
+    expect(deeplFreeNote("deepl", "local_first")).not.toBeNull();
+    expect(deeplFreeNote("deepl", "local_only")).toBeNull();
+    expect(deeplFreeNote("google", "auto")).toBeNull();
   });
 });

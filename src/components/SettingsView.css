@@ -121,6 +121,37 @@
   padding-bottom: 7px;
 }
 
+/* 翻譯順序三選一：選項下方帶說明，直排 */
+.radio-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.radio-col label {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.radio-col input {
+  margin-top: 3px;
+}
+
+.radio-col .radio-title {
+  display: block;
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.radio-col .radio-hint {
+  display: block;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
 .radio-row label {
   display: flex;
   align-items: center;

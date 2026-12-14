@@ -40,3 +40,51 @@ export function retranslateTooltip(pref: EnginePref, provider: string): string {
 export function translatingStatus(pref: EnginePref): string {
   return pref === "cloud_first" ? "翻譯中…" : "AI 翻譯中…";
 }
+
+// ── 設定頁「翻譯順序」三選一（Kim 2026-12-14）──────────────────────────────
+
+export const ENGINE_ORDER_OPTIONS: { value: EngineOrder; label: string }[] = [
+  { value: "auto", label: "自動（建議）" },
+  { value: "local_first", label: "本機優先" },
+  { value: "local_only", label: "僅限本機" },
+];
+
+/** 每個選項底下的白話說明。 */
+export function engineOrderHint(order: EngineOrder, provider: string): string {
+  switch (order) {
+    case "auto":
+      return `有 ${provider} API key 時優先用 ${provider}，離線或失敗改用本機；沒有 key 就全部在本機翻`;
+    case "local_first":
+      return `先用這台 Mac 翻（Apple AI／Apple 翻譯）；本機翻不了（長文、舊系統、缺語言包）才用 ${provider}`;
+    case "local_only":
+      return "永遠只在這台 Mac 翻，絕不送到雲端；本機翻不了的長文要分段";
+  }
+}
+
+/** 目前實際怎麼走、剪貼簿文字會不會送出（隱私說明，Q1）。 */
+export function engineOrderSummary(order: EngineOrder, hasKey: boolean, provider: string): string {
+  switch (effectivePref(order, hasKey)) {
+    case "cloud_first":
+      return `目前：雲端優先。雙擊 ⌘C 時，剪貼簿文字會送到 ${provider} 翻譯（看起來像密碼或金鑰的內容不會送出）`;
+    case "local_first":
+      return hasKey
+        ? `目前：本機優先。只有本機翻不了時，剪貼簿文字才會送到 ${provider}`
+        : "目前：沒有 API key，全部在本機翻譯，剪貼簿文字不會送出";
+    case "local_only":
+      return "目前：只在本機翻譯，剪貼簿文字不會送出";
+  }
+}
+
+/** key 欄位旁的說明：填了 key、翻譯順序是「自動」時，剪貼簿文字會先送到雲端。 */
+export function keyHint(order: EngineOrder, provider: string): string {
+  return order === "auto"
+    ? `填入 key 後，「自動」會優先把剪貼簿文字送到 ${provider} 翻譯；不想送出可在「翻譯順序」改成本機優先或僅限本機`
+    : `key 只存在 macOS Keychain；翻譯順序見下方「翻譯順序」`;
+}
+
+/** DeepL 免費層提醒（Q7：DeepL 免費 key 同樣預設雲端優先，提醒放在翻譯順序旁）。僅限本機不會送出，不提醒。 */
+export function deeplFreeNote(provider: Provider, order: EngineOrder): string | null {
+  return provider === "deepl" && order !== "local_only"
+    ? "DeepL 免費層可能會用送出的文字改善服務；付費 Pro 方案預設不用於訓練"
+    : null;
+}

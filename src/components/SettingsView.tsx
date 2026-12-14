@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, LANG_OPTIONS, Provider, Settings } from "../services/api";
+import {
+  deeplFreeNote,
+  ENGINE_ORDER_OPTIONS,
+  engineOrderHint,
+  engineOrderSummary,
+  keyHint,
+  providerName,
+} from "./engineOrder";
 import "./SettingsView.css";
 
 export default function SettingsView() {
@@ -297,8 +305,36 @@ function SettingsForm() {
               </button>
             )}
           </div>
+          <p className="field-hint">{keyHint(settings.engine_order, providerName(activeProvider))}</p>
           {keyMessage && <p className="field-message">{keyMessage}</p>}
         </div>
+      </section>
+
+      {/* 翻譯順序三選一（Kim 2026-12-14，D14 修訂）：說明預設行為與剪貼簿會不會送到雲端。 */}
+      <section>
+        <h2>翻譯順序</h2>
+        <div className="radio-col">
+          {ENGINE_ORDER_OPTIONS.map((o) => (
+            <label key={o.value}>
+              <input
+                type="radio"
+                name="engine-order"
+                checked={settings.engine_order === o.value}
+                onChange={() => apply({ engine_order: o.value })}
+              />
+              <span>
+                <span className="radio-title">{o.label}</span>
+                <span className="radio-hint">{engineOrderHint(o.value, providerName(activeProvider))}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+        <p className="field-hint">
+          {engineOrderSummary(settings.engine_order, keyStatus[activeProvider], providerName(activeProvider))}
+        </p>
+        {deeplFreeNote(activeProvider, settings.engine_order) && (
+          <p className="field-hint">{deeplFreeNote(activeProvider, settings.engine_order)}</p>
+        )}
       </section>
 
       <section>
