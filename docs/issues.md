@@ -214,6 +214,7 @@
   - 後端 `workbench_paste_marked_secret` 檢查標記，只回有／沒有，不讀內容。
   - 有標記：不寫進原文框，顯示「已略過可能的機密內容」。沒有標記：插入目前選區再重翻。
   - 這道防線對 1Password／Bitwarden 等會加標記的密碼管理器有效。
+  - 補強（2026-12-14，10.3.4）：實機貼 API key 時「有提示，但 key 還在框裡」（沒有標記，要等送出前的全文檢查才擋）。指令改名 `workbench_paste_check`，依序檢查標記與**這次貼上的片段** `filter::classify == Secret`，任一命中就不寫入原文框。只抓「整段就是一把金鑰」（D3）；句子裡夾 key 照 D3／D11 不擋。
 - **狀態**：Fixed（待實機驗證）
 
 ### 26. #24 改走 highFidelity 後，Apple Translation 逾時沒跟著放寬

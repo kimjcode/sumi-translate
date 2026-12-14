@@ -115,8 +115,8 @@ export const api = {
     invoke<void>("open_workbench", { original, translated, targetLang }),
   getWorkbenchInput: () => invoke<WorkbenchInput | null>("get_workbench_input"),
   closeWorkbench: () => invoke<void>("close_workbench"),
-  // 貼上前檢查剪貼簿有沒有密碼管理器的機密標記（只回有／沒有，不回內容；實機驗收 7.1）。
-  workbenchPasteMarkedSecret: () => invoke<boolean>("workbench_paste_marked_secret"),
+  // 貼上前檢查：剪貼簿機密標記＋貼上片段像不像機密（只回擋／不擋，不回內容；實機驗收 7.1、10.3.4）。
+  workbenchPasteCheck: (text: string) => invoke<boolean>("workbench_paste_check", { text }),
   workbenchTranslate: (text: string, mode: WbMode, targetOverride: string | null) =>
     invoke<WbTranslation>("workbench_translate", { text, mode, targetOverride }),
   dictionaryLookup: (word: string) => invoke<DictLookup>("dictionary_lookup", { word }),

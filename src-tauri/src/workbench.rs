@@ -306,11 +306,27 @@ fn wb_error(e: &crate::router::RouteError, target_lang: String) -> WbTranslation
     }
 }
 
-/// Workbench 貼上前檢查（實機驗收 7.1）：剪貼簿有沒有密碼管理器的機密標記（Concealed／Transient）。
-/// 只回傳有／沒有，不讀、不回傳內容（紅線）。NSPasteboard 要在主執行緒讀。
-/// 檢查不了（主執行緒沒回應）時當作有標記擋下：寧可這次不貼，也不讓機密進原文框。
+/// 貼上要不要擋下（純邏輯，10.3.4）：依序看①剪貼簿機密標記、②這次貼上的片段本身像不像機密
+/// （`filter::classify`，D3 唯一的規則來源）。只看片段、不看合併後的全文：key 貼進一段文字中間時，
+/// 全文不像金鑰，片段才抓得到。log 只記理由，不記內容（紅線）。
+fn paste_blocked(marked: bool, pasted: &str) -> bool {
+    if marked {
+        log::info!("workbench paste: clipboard marked concealed/transient, skipped");
+        return true;
+    }
+    if matches!(filter::classify(pasted), filter::Classification::Secret) {
+        log::info!("workbench paste: looks like a secret, skipped");
+        return true;
+    }
+    false
+}
+
+/// Workbench 貼上前檢查（實機驗收 7.1、10.3.4）：剪貼簿有沒有密碼管理器的機密標記（Concealed／Transient），
+/// 以及貼上的片段是不是像機密的純文字（API key 等沒有標記）。只回傳擋／不擋（紅線：不 log、不回傳內容；
+/// 片段只在 App 內部檢查，不外送）。NSPasteboard 要在主執行緒讀。
+/// 標記檢查不了（主執行緒沒回應）時當作有標記擋下：寧可這次不貼，也不讓機密進原文框。
 #[tauri::command]
-pub async fn workbench_paste_marked_secret(app: AppHandle) -> bool {
+pub async fn workbench_paste_check(app: AppHandle, text: String) -> bool {
     let (tx, rx) = std::sync::mpsc::channel();
     if app
         .run_on_main_thread(move || {
@@ -326,12 +342,7 @@ pub async fn workbench_paste_marked_secret(app: AppHandle) -> bool {
         .ok()
         .and_then(Result::ok);
     match marked {
-        Some(m) => {
-            if m {
-                log::info!("workbench paste: clipboard marked concealed/transient, skipped");
-            }
-            m
-        }
+        Some(m) => paste_blocked(m, &text),
         None => {
             log::warn!("paste check timed out; blocking paste");
             true
@@ -543,6 +554,35 @@ mod tests {
         let flipped = crate::router::resolve_direction(&apply_target_override(pairing(), Some("en")), "ja");
         assert_eq!(flipped, "en");
         assert_eq!(crate::router::fm_max_chars("ja", &flipped), 300);
+    }
+
+    #[test]
+    fn paste_is_blocked_by_marker_or_secret_looking_text() {
+        // 測試用字串皆為明顯假造的樣式（紅線：不可用真 key）
+        assert!(paste_blocked(true, "Hello, world."), "有標記一律擋");
+        for fake in [
+            "AIzaFAKEFAKEFAKEFAKEFAKEFAKEFAKE000",
+            "sk-FAKE-not-a-real-key-000",
+            "eyJmYWtlIjoxfQ.eyJmYWtlIjoxfQ.ZmFrZXNpZ25hdHVyZQ",
+            "API_KEY=fake-value-000",
+            "  AIzaFAKEFAKEFAKEFAKEFAKEFAKEFAKE000\n",
+        ] {
+            assert!(paste_blocked(false, fake), "should block: {fake:?}");
+        }
+    }
+
+    #[test]
+    fn paste_allows_normal_text() {
+        for ok in [
+            "The city council met on Tuesday.",
+            "這是一段中文。",
+            "https://example.com/a?b=c",
+            "2026-06-12 17:03:11 ERROR failed to connect\n[WARN] retrying (attempt 3/5)",
+            "我的 key 是 AIzaFAKEFAKEFAKEFAKEFAKEFAKEFAKE000", // D3／D11：句子裡夾 key 不擋（已接受的取捨）
+            "",
+        ] {
+            assert!(!paste_blocked(false, ok), "should allow: {ok:?}");
+        }
     }
 
     #[test]

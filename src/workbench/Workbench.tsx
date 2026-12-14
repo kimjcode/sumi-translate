@@ -274,15 +274,15 @@ export default function Workbench() {
     else rev.current += 1;
   };
 
-  // 貼上（實機驗收 7.1）：先攔下預設貼上，等後端查剪貼簿有沒有密碼管理器的機密標記。
-  // 有標記 → 不寫進原文框；沒有 → 插入目前選區再排程重翻。只查標記、不讀內容（Apple「密碼」App 不加標記，
-  // 那種仍只能靠文字特徵判斷）。
+  // 貼上（實機驗收 7.1、10.3.4）：先攔下預設貼上，等後端檢查①剪貼簿有沒有密碼管理器的機密標記、
+  // ②這次貼上的片段像不像機密（API key 等沒有標記，規則沿用後端過濾層，前端不另寫）。
+  // 擋下 → 不寫進原文框；放行 → 插入目前選區再排程重翻。
   const onOriginalPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     e.preventDefault();
     const pasted = e.clipboardData.getData("text/plain");
     if (!pasted) return;
-    api.workbenchPasteMarkedSecret().then((marked) => {
-      if (marked) {
+    api.workbenchPasteCheck(pasted).then((blocked) => {
+      if (blocked) {
         setStatus("已略過可能的機密內容");
         return;
       }
