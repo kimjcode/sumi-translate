@@ -6,6 +6,11 @@ mod settings;
 mod windows;
 mod workbench;
 
+/// 實機評估（`examples/live_eval.rs`），不屬於 App 功能。
+#[cfg(feature = "live-eval")]
+#[doc(hidden)]
+pub use router::live_eval;
+
 use env_logger::Env;
 use tauri::{AppHandle, Manager};
 

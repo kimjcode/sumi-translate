@@ -161,6 +161,12 @@
 - **修法**：不用 `minimumSystemVersion`；改放 `src-tauri/Info.plist`（Tauri 會合併進產生的 Info.plist）寫 `LSMinimumSystemVersion 12.0`，由系統擋下 12.0 以下。二進位部署目標維持預設（arm64 為 11.0），Swift static lib 仍以 macOS 12 為目標編譯。已驗證打包後 Info.plist 為 12.0、Translation／FoundationModels 為 weak link、codesign 通過。
 - **狀態**：Fixed（打包驗證；舊版 macOS 實機擋下行為待驗證）
 
+### 24. 長文改走 Apple Translation 後仍逾時，且拖慢下一則
+- **症狀**：實機評估（2026-12-14，M4、接電源）中，超過 AI 長文上限、改走 Apple Translation（highFidelity）的長文有 4 則逾時，沒 MT key 時使用者只看到錯誤：中→英 989 字（上限 7.95 秒）、1,035 字（8.2 秒），中→英與英→繁中各一則 2,000 字（10 秒）。英→繁中 1,083／1,660／2,000 字分別花 4.7／6.1／7.5 秒，都在時限內。逾時後緊接的 2 則短文（112–173 字）lowLatency 也 4 秒逾時，其中 1 則因此沒有參照、顯示成「AI 譯文（未經比對）」；第 3 則恢復正常。用電池那輪結果相同，與睡眠無關。
+- **懷疑**：Apple Translation 逾時是 `engine_timeout`（3 秒＋每字 5 ms，最少 4 秒、最多 10 秒）對中→英太緊：實測中→英 highFidelity 約每字 12 ms（304 字 3.8 秒）。逾時只是 Sumi 不再等，系統仍在背景翻完那段長文，後面的請求排在它後面。
+- **修法**：待 Kim 決定（例如依方向放寬 Apple Translation 時限，或只放寬上限）。
+- **狀態**：Open
+
 ## 已知取捨與排查線索（非缺陷 · 對應 audit L2/L3）
 
 > 這節記「已知、目前可接受、不打算改」的點，避免日後被當新 bug 重查。

@@ -37,6 +37,11 @@ pub enum Origin {
     Mt,
 }
 
+/// 實機評估工具（`--features live-eval`），不屬於 App 功能。
+#[cfg(feature = "live-eval")]
+#[doc(hidden)]
+pub mod live_eval;
+
 /// 引擎偏好（D14）。設定頁手動指定引擎（計畫 2.1）接上前一律 `Auto`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EnginePref {

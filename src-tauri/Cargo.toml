@@ -27,3 +27,12 @@ objc2-foundation = { version = "0.3.2", features = ["NSString", "NSArray", "NSUR
 objc2-app-kit = { version = "0.3.2", features = ["NSPanel", "NSWindow", "NSResponder", "NSPasteboard", "NSScreen", "NSGraphics", "NSApplication", "NSRunningApplication"] }
 keyring = { version = "3", features = ["apple-native"] }
 rusqlite = { version = "0.40", features = ["bundled"] }
+
+# 實機評估工具（計畫第五節）：`cargo run --features live-eval --example live_eval -- …`。
+# 不進 App：沒開這個 feature 就不編譯評估模組。
+[features]
+live-eval = []
+
+[[example]]
+name = "live_eval"
+required-features = ["live-eval"]
