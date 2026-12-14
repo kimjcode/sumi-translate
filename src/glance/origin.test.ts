@@ -3,11 +3,11 @@ import { canUseApple, originLabel, packHint } from "./origin";
 
 describe("originLabel", () => {
   it("分開標示 AI 譯文與 Apple 翻譯", () => {
-    expect(originLabel("ai", "Apple AI")).toBe("AI 譯文");
+    expect(originLabel("ai", "Apple AI")).toBe("Apple AI");
     expect(originLabel("apple", "Apple 翻譯")).toBe("Apple 翻譯");
   });
   it("沒有參照的 AI 譯文標「未經比對」", () => {
-    expect(originLabel("ai_unverified", "Apple AI")).toBe("AI 譯文（未經比對）");
+    expect(originLabel("ai_unverified", "Apple AI")).toBe("Apple AI（未經比對）");
   });
   it("MT 顯示服務名", () => {
     expect(originLabel("mt", "DeepL")).toBe("DeepL");

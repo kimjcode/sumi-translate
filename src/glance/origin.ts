@@ -1,13 +1,14 @@
-// 譯文來源標示（計畫 2.3／2.5）：「AI 譯文」與「Apple 翻譯」分開標示。
+// 譯文來源標示（計畫 2.3／2.5）：「Apple AI」（裝置端模型）與「Apple 翻譯」分開標示。
+// 名稱 Kim 2026-12-14 由「AI 譯文」改為「Apple AI」：同時說明本機 Apple 與 AI 生成（實機驗收 7.5）。
 export type Origin = "ai" | "ai_unverified" | "apple" | "mt";
 
 /** Glance 標頭顯示的來源名稱。MT 顯示服務名（Google／DeepL）。 */
 export function originLabel(origin: Origin, provider: string): string {
   switch (origin) {
     case "ai":
-      return "AI 譯文";
+      return "Apple AI";
     case "ai_unverified":
-      return "AI 譯文（未經比對）";
+      return "Apple AI（未經比對）";
     case "apple":
       return "Apple 翻譯";
     case "mt":

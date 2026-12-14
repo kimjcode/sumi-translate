@@ -23,7 +23,7 @@ impl Default for LangMode {
     }
 }
 
-/// 譯文來源（計畫 2.3／2.5：UI 分開標示「AI 譯文」與「Apple 翻譯」）。
+/// 譯文來源（計畫 2.3／2.5：UI 分開標示「Apple AI」與「Apple 翻譯」；名稱 Kim 2026-12-14 由「AI 譯文」改）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Origin {
@@ -473,7 +473,7 @@ fn long_text_low_latency(
 ///
 /// AI 要有參照才算數（計畫 2.5，Kim 2026-12-13）：沒有參照（Apple Translation 不可用，或這次兩種策略
 /// 都失敗）時，有 MT key 就不用 AI 譯文、交給 MT；連 key 都沒有，才只做不需參照的檢查（沒翻、
-/// 數字被改）後標成「AI 譯文（未經比對）」。
+/// 數字被改）後標成「Apple AI（未經比對）」。
 fn apple_chain_blocking(
     backend: &(impl AppleBackend + Sync),
     src: &str,
@@ -958,7 +958,7 @@ async fn try_mt(
     }
 }
 
-/// 有 key 但 MT 失敗（例如離線）時，要不要退回「AI 譯文（未經比對）」（Kim 2026-12-13）。
+/// 有 key 但 MT 失敗（例如離線）時，要不要退回「Apple AI（未經比對）」（Kim 2026-12-13）。
 /// 只在自動模式、且模型是因為「沒有參照」才被讓給 MT 時才退回；使用者手動指定 Google／DeepL
 /// 就直接報錯。回傳 Some(缺語言包)。
 fn unverified_ai_fallback(pref: EnginePref, attempts: &[Attempt]) -> Option<bool> {

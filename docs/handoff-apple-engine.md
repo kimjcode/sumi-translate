@@ -142,3 +142,6 @@
   - 7.1：Workbench 貼上先 `preventDefault`，`workbench_paste_marked_secret` 只回有／沒有標記（主執行緒讀型別，檢查不了時擋下）；沒標記才用 `insertAtSelection` 插入選區。
   - 7.3：`apple_translation_timeout`：highFidelity 3 秒＋每字 15 ms、上限 12 秒，lowLatency 不變。`WbTranslation::Error／TooLong` 帶 `target_lang`，失敗也更新方向。同語言又不能送 MT 時回 `ProviderError::SameLanguage`，提示「原文已經是{目標語言}，不需要翻譯」。
   - 7.4：`expandable_of`：翻譯中也可展開；失敗時補設可展開內容（目標用解析後的方向）。`GlanceCard` 改用 `expandPayload`；Workbench `shouldAutoTranslate` 為真時自動跑完整翻譯。
+- 2026-12-14：**實機驗收第一批修正 commit 2（7.2、7.5；issues #28）**：
+  - 7.2：截斷提示移到 Glance 譯文下方獨立一行，Workbench 狀態列同一句（`components/truncation.ts`）。
+  - 7.5：來源標示「AI 譯文」→「Apple AI」、「AI 譯文（未經比對）」→「Apple AI（未經比對）」（`origin.ts`、Glance 按鈕提示、PRD、D14、router／fm_guard 註解）。封存文件不改。

@@ -16,6 +16,7 @@ import {
 } from "../services/api";
 import DictionaryCard, { DictCardState } from "./DictionaryCard";
 import { insertAtSelection, wordAtCaret, sentenceAtCaret } from "./caretText";
+import { truncationNote } from "../components/truncation";
 import {
   AI_IDLE_MS,
   PREVIEW_DEBOUNCE_MS,
@@ -195,7 +196,7 @@ export default function Workbench() {
             setTranslated(res.translated);
             setTargetLang(res.target_lang); // 配對模式：反映解析後的方向
             setSource({ origin: res.origin, engine: res.engine, preview: mode === "preview" && !final });
-            setStatus(res.truncated ? "（已截斷）" : "");
+            setStatus(truncationNote(res.truncated) ?? "");
             break;
           case "secret":
             setTranslated("");

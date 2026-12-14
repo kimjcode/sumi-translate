@@ -123,10 +123,6 @@
   -webkit-box-orient: vertical;
 }
 
-.truncated-mark {
-  color: var(--ink-3);
-}
-
 .hairline {
   height: 0.5px;
   background: var(--hairline);
