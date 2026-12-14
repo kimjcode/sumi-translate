@@ -280,10 +280,10 @@ async fn run_mt(
         }
         // 超過本機長文上限：預覽也直接顯示提示（不先閃出預覽再報錯）。
         Err(e) if matches!(e.error, ProviderError::TooLongForLocal) => WbTranslation::TooLong {
-            message: e.user_message(),
+            message: e.user_message(providers::Surface::Workbench),
         },
         Err(e) => WbTranslation::Error {
-            message: e.user_message(),
+            message: e.user_message(providers::Surface::Workbench),
         },
     }
 }
@@ -411,7 +411,7 @@ pub fn gemini_define(app: AppHandle, word: String, sentence: String, target_lang
                         seq,
                         // 字典卡已標示「AI 字義 · Gemini」；訊息用 Gemini 名稱，
                         // 認證類才會讀成「Gemini API key 無效 — 請到設定檢查或重新貼上」。
-                        message: e.user_message_named("Gemini"),
+                        message: e.user_message_named("Gemini", providers::Surface::Workbench),
                     },
                 );
             }

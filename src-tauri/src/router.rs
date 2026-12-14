@@ -280,8 +280,8 @@ pub struct RouteError {
 }
 
 impl RouteError {
-    pub fn user_message(&self) -> String {
-        self.error.user_message_named(self.engine.display_name())
+    pub fn user_message(&self, surface: providers::Surface) -> String {
+        self.error.user_message_named(self.engine.display_name(), surface)
     }
 }
 
@@ -480,8 +480,9 @@ fn apple_chain_blocking(
     let at_ready = backend.ready(Engine::AppleTranslation, src, tgt);
     let fm_ready = backend.ready(Engine::AppleFm, src, tgt).and_then(|()| {
         // 計畫 1.7b：長文改走 Apple Translation（上限依翻譯方向，見 `fm_max_chars`；逾時的生成
-        // 還會在背景拖慢下一次）。Apple Translation 不能用時才讓模型照跑（有 15 秒逾時上限）。
-        if text.chars().count() > fm_max_chars(src, tgt) && at_ready.is_ok() {
+        // 還會在背景拖慢下一次）。Apple Translation 不能用時也不送模型（外部審閱第 8 條，Kim 2026-12-14）：
+        // 自動＋有 key 走 MT，沒有 key 由 `pick_error` 說原因與解法（缺語言包→下載、舊系統→填 key）。
+        if text.chars().count() > fm_max_chars(src, tgt) {
             Err(ProviderError::Unavailable("too_long"))
         } else {
             Ok(())
@@ -724,40 +725,69 @@ pub async fn apple_translation_only(src: &str, tgt: &str, text: &str) -> Result<
         .map(|tr| tr.text)
 }
 
+/// 預覽的 Apple Translation 結果（三態；外部審閱第 1 條，Kim 2026-12-14）。
+#[derive(Debug)]
+enum Preview {
+    Shown(providers::Translation),
+    /// Apple Translation 可用，只是這次沒有快速模式（不支援、已記住不支援、逾時、同語言）：
+    /// 完整翻譯仍走本機，所以不預覽、也不送 MT。
+    NoFastMode,
+    /// Apple Translation 不可用（舊系統、缺語言包）：完整翻譯會讓給 MT，預覽才可以用 MT。
+    Unavailable(ProviderError),
+}
+
 /// Workbench 打字預覽（計畫 2.9，Kim 2026-12-13）：只用 Apple Translation 快速模式（lowLatency），
 /// 不跑裝置端模型——模型全系統一次只處理一個請求、每次約 1–2 秒，只在停頓較久或手動時才跑（走 `translate_routed`）。
 /// **絕不送 highFidelity**（Kim 2026-12-14）：送出就取消不了、會卡住全系統翻譯佇列（issues #24），
 /// 每 0.4 秒打字送一次會堆積。lowLatency 不支援（或已記住不支援）、逾時就沒有預覽，等完整翻譯。
-fn preview_blocking(
-    backend: &impl AppleBackend,
-    src: &str,
-    tgt: &str,
-    text: &str,
-    attempts: &mut Vec<Attempt>,
-) -> Option<providers::Translation> {
+fn preview_blocking(backend: &impl AppleBackend, src: &str, tgt: &str, text: &str) -> Preview {
     let engine = Engine::AppleTranslation;
     if base_lang(src) == base_lang(tgt) {
-        attempts.push(Attempt { engine, error: ProviderError::Unsupported, ran: false });
-        return None;
+        return Preview::NoFastMode;
     }
-    try_engine(engine, backend.ready(engine, src, tgt), attempts, || {
-        let cache = backend.low_latency_unsupported();
-        if cache.contains(src, tgt) {
-            return Err(ProviderError::Unavailable("no_low_latency"));
+    if let Err(e) = backend.ready(engine, src, tgt) {
+        log::info!("preview: apple-translation unavailable: {}", e.log_code());
+        return Preview::Unavailable(e);
+    }
+    let cache = backend.low_latency_unsupported();
+    if cache.contains(src, tgt) {
+        return Preview::NoFastMode;
+    }
+    let (r, ms) = timed(|| backend.run_at(Strategy::LowLatency, src, tgt, text));
+    match r {
+        Ok(tr) => {
+            log::info!("preview: lowLatency ok in {ms}ms");
+            Preview::Shown(tr)
         }
-        let r = backend.run_at(Strategy::LowLatency, src, tgt, text);
-        if let Err(e) = &r {
+        Err(e) => {
+            log::info!("preview: lowLatency failed: {} after {ms}ms; no preview", e.log_code());
             if !matches!(e, ProviderError::Timeout) {
                 // 同參照的做法記住，完整翻譯直接走 highFidelity。
                 cache.insert(src, tgt);
             }
+            Preview::NoFastMode
         }
-        r
-    })
+    }
 }
 
-/// Workbench 打字預覽入口：Apple Translation 快速模式 → MT（有 key 才有）。不跑裝置端模型、不送 highFidelity。
-/// 先判斷長度與方向：超過本機長文上限又不能送 MT 時直接回提示，不先閃出預覽。
+/// 預覽沒拿到 Apple 譯文之後要不要送 MT（純邏輯）：只在完整翻譯本來就會走 MT 時才送——
+/// Apple Translation 不可用、「自動」模式且有 key（手動鎖定 Apple 不送；手動 MT 在更前面就直接走 MT）。
+#[derive(Debug, PartialEq, Eq)]
+enum PreviewNext {
+    Mt,
+    /// 不預覽、不送 MT，等完整翻譯（前端忽略預覽的錯誤）。
+    NoPreview,
+}
+
+fn preview_next(outcome: &Preview, pref: EnginePref, has_mt_key: bool) -> PreviewNext {
+    match outcome {
+        Preview::Unavailable(_) if pref == EnginePref::Auto && has_mt_key => PreviewNext::Mt,
+        _ => PreviewNext::NoPreview,
+    }
+}
+
+/// Workbench 打字預覽入口：Apple Translation 快速模式；完整翻譯本來就會走 MT 時才用 MT。
+/// 不跑裝置端模型、不送 highFidelity。先判斷長度與方向：超過本機長文上限又不能送 MT 時直接回提示，不先閃出預覽。
 /// 手動指定 MT 只走 MT；手動鎖定 Apple 不送 MT。
 pub async fn translate_preview(
     settings: &Settings,
@@ -776,19 +806,22 @@ pub async fn translate_preview(
         LengthRoute::Normal if pref == EnginePref::Mt => {}
         LengthRoute::Normal => {
             let (s, t, x) = (src.clone(), tgt.clone(), text.to_string());
-            let (hit, apple_attempts) = tauri::async_runtime::spawn_blocking(move || {
-                let mut attempts = Vec::new();
-                let hit = preview_blocking(&SystemApple, &s, &t, &x, &mut attempts);
-                (hit, attempts)
-            })
-            .await
-            .unwrap_or_else(|_| (None, Vec::new()));
-            if let Some(tr) = hit {
-                return Ok(routed_from(Hit::apple(tr), src, tgt));
+            let outcome = tauri::async_runtime::spawn_blocking(move || preview_blocking(&SystemApple, &s, &t, &x))
+                .await
+                .unwrap_or(Preview::NoFastMode);
+            let next = preview_next(&outcome, pref, api_key.is_some());
+            match outcome {
+                Preview::Shown(tr) => return Ok(routed_from(Hit::apple(tr), src, tgt)),
+                Preview::Unavailable(error) => {
+                    attempts.push(Attempt { engine: Engine::AppleTranslation, error, ran: false })
+                }
+                Preview::NoFastMode => {}
             }
-            attempts = apple_attempts;
-            if pref == EnginePref::Apple {
-                return Err(pick_error(attempts).unwrap_or_else(apple_unavailable));
+            if next == PreviewNext::NoPreview {
+                return Err(pick_error(attempts).unwrap_or(RouteError {
+                    engine: Engine::AppleTranslation,
+                    error: ProviderError::Unavailable("no_preview"),
+                }));
             }
         }
     }
@@ -1251,10 +1284,42 @@ mod tests {
     }
 
     #[test]
-    fn long_text_still_uses_model_when_apple_translation_unavailable() {
+    fn long_text_never_goes_to_model_even_without_apple_translation() {
+        // 外部審閱第 8 條（Kim 2026-12-14）：超過 AI 上限一律不送模型
+        let long = "word ".repeat(fm_max_chars("en", "zh-TW") / 5 + 1);
+        for (at_error, want) in [
+            // 缺語言包、沒有 key → 提示下載語言包
+            (ProviderError::NotInstalled, "系統設定"),
+            // 舊系統（不支援）、沒有 key → 提示填 key
+            (ProviderError::Unsupported, "API key"),
+        ] {
+            let f = fake(OK, (Err(clone_err(&at_error)), Ok("x")));
+            let (hit, mut attempts) = chain_text(&f, &long);
+            assert_eq!(hit, None);
+            assert!(f.ran.lock().unwrap().is_empty(), "模型與 Apple Translation 都沒跑");
+            assert!(matches!(attempts[0].error, ProviderError::Unavailable("too_long")));
+            // translate_routed 之後的 MT 層（沒有 key）
+            attempts.push(Attempt { engine: Engine::Mt(Provider::Google), error: ProviderError::MissingKey, ran: false });
+            let e = pick_error(attempts).unwrap();
+            assert!(e.user_message(providers::Surface::Glance).contains(want), "{}", e.user_message(providers::Surface::Glance));
+        }
+    }
+
+    #[test]
+    fn long_text_is_not_sent_to_ai_when_offline_mt_fails() {
+        // 有 key 但離線：MT 失敗後的「未經比對 AI」退路（2.5）不可把超長文送進模型
         let long = "word ".repeat(fm_max_chars("en", "zh-TW") / 5 + 1);
         let f = fake(OK, (Err(ProviderError::NotInstalled), Ok("x")));
-        assert_eq!(chain_text(&f, &long).0, Some(Engine::AppleFm));
+        let mut attempts = Vec::new();
+        assert!(apple_chain_blocking(&f, "en", "zh-TW", &long, true, &mut attempts).is_none());
+        attempts.push(Attempt { engine: Engine::Mt(Provider::Google), error: ProviderError::Network("offline".into()), ran: true });
+        assert_eq!(unverified_ai_fallback(EnginePref::Auto, &attempts), None);
+        // AI 上限以內照舊退回（2.5 不變）
+        let f = fake(OK, (Err(ProviderError::NotInstalled), Ok("x")));
+        let mut attempts = Vec::new();
+        assert!(apple_chain_blocking(&f, "en", "zh-TW", "Meet at 3pm.", true, &mut attempts).is_none());
+        attempts.push(Attempt { engine: Engine::Mt(Provider::Google), error: ProviderError::Network("offline".into()), ran: true });
+        assert_eq!(unverified_ai_fallback(EnginePref::Auto, &attempts), Some(true));
     }
 
     #[test]
@@ -1322,7 +1387,7 @@ mod tests {
         ])
         .unwrap();
         assert!(matches!(e.error, ProviderError::MissingKey));
-        assert!(e.user_message().contains("Google"));
+        assert!(e.user_message(providers::Surface::Glance).contains("Google"));
     }
 
     #[test]
@@ -1346,7 +1411,7 @@ mod tests {
         ])
         .unwrap();
         assert!(matches!(e.error, ProviderError::Timeout));
-        assert!(e.user_message().contains("⌘C"));
+        assert!(e.user_message(providers::Surface::Glance).contains("⌘C"));
     }
 
     #[test]
@@ -1358,7 +1423,7 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(e.engine, Engine::Mt(Provider::Deepl));
-        assert!(e.user_message().contains("DeepL"));
+        assert!(e.user_message(providers::Surface::Glance).contains("DeepL"));
     }
 
     #[test]
@@ -1587,21 +1652,26 @@ mod tests {
         assert!(f.ran.lock().unwrap().is_empty());
         let f = fake(OK, (Ok(()), Err(ProviderError::Timeout)));
         let e = apple_only_blocking(&f, "en", "zh-TW", SRC).unwrap_err();
-        assert!(e.user_message().contains("Apple 翻譯"));
+        assert!(e.user_message(providers::Surface::Glance).contains("Apple 翻譯"));
     }
 
     // ---- Workbench 打字預覽（計畫 2.9）----
 
-    fn preview(f: &Fake, src: &str) -> (Option<String>, Vec<Attempt>) {
-        let mut attempts = Vec::new();
-        let hit = preview_blocking(f, src, "zh-TW", SRC, &mut attempts).map(|t| t.text);
-        (hit, attempts)
+    fn preview(f: &Fake, src: &str) -> Preview {
+        preview_blocking(f, src, "zh-TW", SRC)
+    }
+
+    fn shown(p: &Preview) -> Option<&str> {
+        match p {
+            Preview::Shown(tr) => Some(tr.text.as_str()),
+            _ => None,
+        }
     }
 
     #[test]
     fn preview_uses_fast_mode_and_never_the_model() {
         let f = with_ll(fake(OK, (Ok(()), Ok(HF))), Ok(LL));
-        assert_eq!(preview(&f, "en").0.as_deref(), Some(LL));
+        assert_eq!(shown(&preview(&f, "en")), Some(LL));
         assert_eq!(f.engines(), vec![Engine::AppleTranslation], "預覽不跑模型");
         assert_eq!(f.at_runs(), vec![Strategy::LowLatency]);
     }
@@ -1609,23 +1679,23 @@ mod tests {
     #[test]
     fn preview_never_sends_high_fidelity() {
         // Kim 2026-12-14：highFidelity 送出就取消不了、會卡住全系統翻譯佇列（issues #24）
-        // ① lowLatency 不支援：沒有預覽（等完整翻譯），記住語言對；之後的預覽連 lowLatency 都不送
+        // ① lowLatency 不支援（法文等）：沒有快速模式，記住語言對；之後的預覽連 lowLatency 都不送
         let f = with_ll(fake(OK, (Ok(()), Ok(HF))), Err(ProviderError::Unsupported));
-        assert_eq!(preview(&f, "en").0, None);
+        assert!(matches!(preview(&f, "en"), Preview::NoFastMode));
         assert_eq!(f.at_runs(), vec![Strategy::LowLatency]);
         assert!(f.cache.contains("en", "zh-TW"), "語言對快取與 Glance 共用");
         f.ran.lock().unwrap().clear();
-        assert_eq!(preview(&f, "en").0, None);
+        assert!(matches!(preview(&f, "en"), Preview::NoFastMode));
         assert!(f.at_runs().is_empty());
         // ② lowLatency 逾時：不補送 highFidelity，也不記
         let f = with_ll(fake(OK, (Ok(()), Ok(HF))), Err(ProviderError::Timeout));
-        assert_eq!(preview(&f, "en").0, None);
+        assert!(matches!(preview(&f, "en"), Preview::NoFastMode));
         assert_eq!(f.at_runs(), vec![Strategy::LowLatency]);
         assert!(!f.cache.contains("en", "zh-TW"));
         // ③ Glance 已記住不支援的語言對：預覽不送任何 Apple Translation
         let f = fake(OK, (Ok(()), Ok(HF)));
         f.cache.insert("en", "zh-TW");
-        assert_eq!(preview(&f, "en").0, None);
+        assert!(matches!(preview(&f, "en"), Preview::NoFastMode));
         assert!(f.at_runs().is_empty());
     }
 
@@ -1634,9 +1704,7 @@ mod tests {
         // 301–500 字中翻英：完整翻譯才送 highFidelity，預覽只送 lowLatency
         let f = with_ll(fake(OK, (Ok(()), Ok("High fidelity."))), Ok("Fast."));
         let text = "字".repeat(400);
-        let mut attempts = Vec::new();
-        let hit = preview_blocking(&f, "zh", "en", &text, &mut attempts).map(|t| t.text);
-        assert_eq!(hit.as_deref(), Some("Fast."));
+        assert_eq!(shown(&preview_blocking(&f, "zh", "en", &text)), Some("Fast."));
         assert_eq!(f.at_runs(), vec![Strategy::LowLatency]);
         // 同一段的完整翻譯：跳過模型、走 highFidelity
         f.ran.lock().unwrap().clear();
@@ -1647,16 +1715,48 @@ mod tests {
     }
 
     #[test]
-    fn preview_without_apple_translation_leaves_it_to_mt() {
-        let f = fake(OK, (Err(ProviderError::NotInstalled), Ok("x")));
-        let (hit, attempts) = preview(&f, "en");
-        assert!(hit.is_none());
-        assert!(f.ran.lock().unwrap().is_empty(), "沒有 Apple Translation 也不改跑模型");
-        assert!(matches!(attempts[0].error, ProviderError::NotInstalled));
-        // 同一種語言不是 Apple 的工作
+    fn preview_without_apple_translation_is_unavailable() {
+        // 缺語言包、舊系統：Apple Translation 不可用（完整翻譯會讓給 MT）
+        for e in [ProviderError::NotInstalled, ProviderError::Unsupported] {
+            let f = fake(OK, (Err(clone_err(&e)), Ok("x")));
+            assert!(matches!(preview(&f, "en"), Preview::Unavailable(ref got) if std::mem::discriminant(got) == std::mem::discriminant(&e)));
+            assert!(f.ran.lock().unwrap().is_empty(), "沒有 Apple Translation 也不改跑模型");
+        }
+        // 同一種語言：不預覽
         let f = fake(OK, OK);
-        assert!(preview(&f, "zh").0.is_none());
+        assert!(matches!(preview(&f, "zh"), Preview::NoFastMode));
         assert!(f.ran.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn preview_uses_mt_only_when_the_full_translation_would() {
+        // 外部審閱第 1 條：Apple Translation 可用、只是沒快速模式 → 完整翻譯仍走本機，預覽不送 MT
+        use EnginePref::*;
+        for has_key in [true, false] {
+            for pref in [Auto, Apple] {
+                assert_eq!(preview_next(&Preview::NoFastMode, pref, has_key), PreviewNext::NoPreview, "{pref:?} {has_key}");
+            }
+        }
+        // Apple Translation 不可用（舊系統、缺語言包）：自動＋有 key 才 MT
+        for e in [ProviderError::Unsupported, ProviderError::NotInstalled] {
+            let u = Preview::Unavailable(e);
+            assert_eq!(preview_next(&u, Auto, true), PreviewNext::Mt);
+            assert_eq!(preview_next(&u, Auto, false), PreviewNext::NoPreview);
+            assert_eq!(preview_next(&u, Apple, true), PreviewNext::NoPreview, "鎖定 Apple 不送 MT");
+        }
+    }
+
+    #[test]
+    fn manual_mt_preview_goes_straight_to_mt() {
+        // 手動 MT：預覽不碰 Apple，直接 MT（沒有 key → 回 MT 的「尚未設定 key」）
+        let s = Settings::default();
+        let client = reqwest::Client::new();
+        let r = tauri::async_runtime::block_on(translate_preview(
+            &s, EnginePref::Mt, Provider::Google, None, &client, "Hello there, how are you?",
+        ));
+        let e = r.err().expect("no key");
+        assert_eq!(e.engine, Engine::Mt(Provider::Google));
+        assert!(matches!(e.error, ProviderError::MissingKey));
     }
 
     // ---- 有 key 但 MT 失敗：自動模式退回未經比對的 AI（Kim 2026-12-13）----
@@ -1859,7 +1959,7 @@ mod tests {
 
     #[test]
     fn too_long_message_tells_user_how_to_proceed() {
-        let m = too_long_error().user_message();
+        let m = too_long_error().user_message(providers::Surface::Glance);
         assert_eq!(m, "超過本機長文上限（500 字），請分段處理，或於設定填入 API Key 解鎖");
     }
 

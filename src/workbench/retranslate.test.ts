@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { AI_IDLE_MS, PREVIEW_DEBOUNCE_MS, shouldApply } from "./retranslate";
+import type { WbTranslation } from "../services/api";
+import { AI_IDLE_MS, PREVIEW_DEBOUNCE_MS, previewIsFinal, shouldApply } from "./retranslate";
 
 describe("shouldApply", () => {
   it("最新版本的預覽與完整譯文都顯示", () => {
@@ -26,3 +27,41 @@ describe("shouldApply", () => {
     expect(AI_IDLE_MS).toBeGreaterThan(PREVIEW_DEBOUNCE_MS);
   });
 });
+
+const ok = (origin: "ai" | "ai_unverified" | "apple" | "mt"): WbTranslation => ({
+  kind: "ok",
+  translated: "x",
+  detected_source: "en",
+  truncated: false,
+  target_lang: "zh-TW",
+  origin,
+  engine: origin === "mt" ? "Google" : "Apple 翻譯",
+});
+
+describe("previewIsFinal", () => {
+  it("預覽已由 MT 回傳：取消完整翻譯（不會再打一次同一個 MT）", () => {
+    expect(previewIsFinal(ok("mt"))).toBe(true);
+  });
+
+  it("Apple 快速模式預覽：完整翻譯照跑（還要跑 AI＋比對）", () => {
+    expect(previewIsFinal(ok("apple"))).toBe(false);
+  });
+
+  it("超過本機長文上限、機密、空白：完整翻譯也是同樣結果，取消", () => {
+    expect(previewIsFinal({ kind: "too_long", message: "超過本機長文上限" })).toBe(true);
+    expect(previewIsFinal({ kind: "secret" })).toBe(true);
+    expect(previewIsFinal({ kind: "empty" })).toBe(true);
+  });
+
+  it("預覽失敗或過時：不影響完整翻譯", () => {
+    expect(previewIsFinal({ kind: "error", message: "x" })).toBe(false);
+    expect(previewIsFinal({ kind: "stale" })).toBe(false);
+  });
+
+  it("MT 預覽取消完整翻譯後，手動「AI 翻譯」（新版本號）與下一次預覽照常顯示", () => {
+    // 預覽不設 fullShownRev；手動 AI 翻譯會先把版本號 +1
+    expect(shouldApply("full", 4, 4, null)).toBe(true);
+    expect(shouldApply("preview", 5, 5, null)).toBe(true);
+  });
+});
+

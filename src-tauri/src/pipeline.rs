@@ -276,7 +276,7 @@ pub async fn glance_use_apple(
         }
         Err(e) => {
             log::warn!("glance switch to apple-translation failed: {}", e.error.log_code());
-            Err(e.user_message())
+            Err(e.user_message(providers::Surface::Glance))
         }
     }
 }
@@ -323,7 +323,7 @@ async fn run_translation(
                 },
                 e.engine.display_name()
             );
-            Err(e.user_message())
+            Err(e.user_message(providers::Surface::Glance))
         }
     }
 }

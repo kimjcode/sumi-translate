@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dictCacheKey, flipTarget } from "./direction";
+import { dictCacheKey, flipTarget, pairingFromSettings } from "./direction";
 
 describe("flipTarget", () => {
   it("在配對的兩種語言間切換", () => {
@@ -21,3 +21,28 @@ describe("dictCacheKey", () => {
     expect(dictCacheKey("run", "en")).toBe(dictCacheKey("run", "en"));
   });
 });
+
+describe("pairingFromSettings", () => {
+  it("每次開 Workbench 都用設定頁最新的語言配對", () => {
+    const base = {
+      provider: "google" as const,
+      target_lang: "zh-TW",
+      double_press_ms: 300,
+      idle_close_ms: 6000,
+      google_key_set: false,
+      deepl_key_set: false,
+      gemini_key_set: false,
+    };
+    expect(pairingFromSettings({ ...base, lang_mode: "pairing", my_lang: "zh-TW", counterpart_lang: "en" })).toEqual({
+      langMode: "pairing",
+      pair: { my: "zh-TW", counterpart: "en" },
+    });
+    // 設定頁改成 繁中 ⇄ 日文 後重開
+    expect(pairingFromSettings({ ...base, lang_mode: "pairing", my_lang: "zh-TW", counterpart_lang: "ja" }).pair).toEqual({
+      my: "zh-TW",
+      counterpart: "ja",
+    });
+    expect(pairingFromSettings({ ...base, lang_mode: "fixed", my_lang: "zh-TW", counterpart_lang: "en" }).langMode).toBe("fixed");
+  });
+});
+

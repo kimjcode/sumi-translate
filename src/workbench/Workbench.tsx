@@ -16,8 +16,8 @@ import {
 } from "../services/api";
 import DictionaryCard, { DictCardState } from "./DictionaryCard";
 import { wordAtCaret, sentenceAtCaret } from "./caretText";
-import { AI_IDLE_MS, PREVIEW_DEBOUNCE_MS, shouldApply, WbMode } from "./retranslate";
-import { dictCacheKey, flipTarget } from "./direction";
+import { AI_IDLE_MS, PREVIEW_DEBOUNCE_MS, previewIsFinal, shouldApply, WbMode } from "./retranslate";
+import { dictCacheKey, flipTarget, pairingFromSettings } from "./direction";
 import { Origin, originLabel } from "../glance/origin";
 import "./Workbench.css";
 
@@ -59,7 +59,17 @@ export default function Workbench() {
   const cache = useRef<Map<string, CacheEntry>>(new Map());
   const activeKey = useRef<string | null>(null);
 
+  // 語言模式與配對：每次開 Workbench 都重新讀，設定頁改的配對才會生效（外部審閱第 3 條，issues #6 同源）。
+  const loadSettings = () => {
+    api.getSettings().then((s) => {
+      const { langMode, pair } = pairingFromSettings(s);
+      setLangMode(langMode);
+      setPair(pair);
+    });
+  };
+
   const applyInput = (input: WorkbenchInput) => {
+    loadSettings();
     setOriginal(input.original);
     setTranslated(input.translated);
     setTargetLang(input.target_lang);
@@ -91,10 +101,7 @@ export default function Workbench() {
     api.getWorkbenchInput().then((input) => {
       if (input) applyInput(input);
     });
-    api.getSettings().then((s) => {
-      setLangMode(s.lang_mode);
-      setPair({ my: s.my_lang, counterpart: s.counterpart_lang });
-    });
+    loadSettings();
     const unInput = listen<WorkbenchInput>(WORKBENCH_INPUT_EVENT, (e) => applyInput(e.payload));
     return () => {
       unInput.then((f) => f());
@@ -171,11 +178,14 @@ export default function Workbench() {
       api.workbenchTranslate(text, mode, overrideRef.current).then((res: WbTranslation) => {
         if (!shouldApply(mode, myRev, rev.current, fullShownRev.current)) return;
         if (mode === "full") fullShownRev.current = myRev;
+        // 預覽已是最終結果（MT 回傳、超過上限、機密、空白）：取消停頓後的完整翻譯。
+        const final = mode === "preview" && previewIsFinal(res);
+        if (final) clearTimeout(aiTimer.current);
         switch (res.kind) {
           case "ok":
             setTranslated(res.translated);
             setTargetLang(res.target_lang); // 配對模式：反映解析後的方向
-            setSource({ origin: res.origin, engine: res.engine, preview: mode === "preview" });
+            setSource({ origin: res.origin, engine: res.engine, preview: mode === "preview" && !final });
             setStatus(res.truncated ? "（已截斷）" : "");
             break;
           case "secret":

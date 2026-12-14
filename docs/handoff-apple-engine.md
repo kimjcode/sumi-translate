@@ -130,3 +130,10 @@
   - Workbench 打字預覽改為只送 lowLatency：原本 lowLatency 不支援或逾時會改送 highFidelity，已拿掉；已記住不支援的語言對連 lowLatency 都不送。預覽也先判斷長度：`translate_preview` 新增 `pref` 參數，超過上限直接回提示，前端新增 `too_long`，預覽與完整翻譯都清掉譯文、顯示提示。
   - 手動鎖定 Apple 時，完整翻譯沒參照也不讓給 MT，失敗就報 Apple 的錯誤。
   - `cargo test --lib` 167 綠（新增 5，原「預覽不支援時退 highFidelity」測試改成「預覽絕不送 highFidelity」）；`tsc`＋`npm test` 34 綠。設定頁 2.1 未做，App 目前一律自動。
+- 2026-12-14：**外部審閱（Gemini）第一輪修正（Kim 拍板第 1、1 補充、2、3、6、8 條；第 4、5 條不做）**：
+  - ① `preview_blocking` 改回三態 `Preview`：Shown／NoFastMode（Apple Translation 可用但這次沒快速模式：不支援、已記住不支援、逾時、同語言）／Unavailable（舊系統、缺語言包）。`preview_next` 只在 Unavailable＋「自動」＋有 key 時送 MT，其餘不預覽、不送 MT。手動 MT 預覽直接 MT。
+  - 前端 `previewIsFinal`：預覽回 MT（origin=mt）或 too_long／secret／empty 時 `clearTimeout(aiTimer)`；MT 預覽不標「· 預覽」。`fullShownRev` 不動，手動「AI 翻譯」先把版本號 +1，照常運作。
+  - ③ `applyInput` 每次呼叫 `loadSettings()` 重新讀 `langMode`／`pair`（純函式 `pairingFromSettings`）。
+  - ⑥ 新增 `providers::Surface { Glance, Workbench }`，`user_message_named(name, surface)`／`RouteError::user_message(surface)`；逾時、沒產生譯文在 Workbench 寫「停頓後會自動重試，或按「AI 翻譯」」，Glance 維持「再按一次 ⌘C 重試」。
+  - ⑧ `apple_chain_blocking` 超過 `fm_max_chars` 一律不跑模型（拿掉 `&& at_ready.is_ok()`）；離線 MT 失敗的未經比對退路因此也不會送超長文（有測試）。
+  - `cargo test --lib` 171 綠、`tsc`＋`npm test` 40 綠。
