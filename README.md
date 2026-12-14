@@ -156,6 +156,7 @@ The default is language pairing Traditional Chinese ⇄ English (direction detec
 Sumi's users often copy logs and internal tickets, and sometimes a password by accident. Sending all of that to a third-party API on every translation is a real risk, so Sumi treats privacy as a hard line in the code. All of this is **implemented in the code today**:
 
 - **API keys live only in the macOS Keychain**: never sent to the frontend, never logged, never written to a file.
+- **Where your text goes**: with no Google/DeepL key, translation runs on your Mac (Apple's on-device model and Apple Translation, on recent macOS). **Once you add a key, the default "自動" (Auto) setting sends the clipboard text to that service first**, and falls back to on-device translation when it's offline or fails (the popup says why). To keep text on your Mac, pick 本機優先 (local first) or 僅限本機 (local only) under 設定 → 翻譯順序 (Settings → Translation order).
 - **Likely secrets are never sent**: passwords, API keys, tokens, JWTs, PEM/PGP blocks and similar patterns are stopped. The popup shows 已略過可能的機密內容 (possible secret skipped); the text is not sent and not logged.
 - **Logs never contain clipboard content**, only character counts and timings. The packaged app logs to `~/Library/Logs/Sumi/sumi.log` (cleared at launch once it passes 1 MB; times in UTC); dev builds log to the terminal.
 - **Dictionary lookups are fully local**; only words the dictionary doesn't have go to Gemini (needs network, clearly marked).

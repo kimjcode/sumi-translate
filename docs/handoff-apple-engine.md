@@ -150,3 +150,11 @@
   - 10.3.4：貼上指令改名 `workbench_paste_check(text)`，標記＋`filter::classify(片段) == Secret` 任一命中就不寫入。
   - 10.3.1–10.3.3：Glance 卡片最高 480（`CARD_MAX_HEIGHT`）只讓譯文區捲動；`Expandable`／`WorkbenchInput` 帶 `origin`／`engine`（四處 `set_expandable`，`glance_use_apple` 改成 Apple 翻譯），Workbench 開啟時照樣標示；Glance 翻譯中滿 3 秒顯示「翻譯中，較長的內容需要幾秒…」（`glance/loading.ts`）。
   - `cargo test --lib` 182 綠、`tsc`＋`npm test` 64 綠。雲端優先（commit 4–7）未動。
+- 2026-12-14：**雲端優先（review-bridge 10.2、10.4 commit 4–7；Kim 拍板 11 的 Q1–Q7）**：
+  - Q5：Workbench「AI 翻譯」改名「重新翻譯」，tooltip 與狀態列依生效偏好（`components/engineOrder.ts`）。
+  - 設定 `engine_order`（auto／local_first／local_only，舊檔讀成 auto）；`router::effective_pref`、`pref_for`（看目前所選服務的 key 旗標，不讀 Keychain）；`EnginePref` 改成 LocalFirst／CloudFirst／LocalOnly（Mt 保留未接）。
+  - 雲端優先：`translate_routed` 先 MT，失敗交 `cloud_first_outcome`／`cloud_fallback_blocking` 跑完整本機流程（當作沒 key），結果帶 `fallback_notice`，Glance 不寫快取；同語言、#24 長文、雙失敗訊息（`RouteError.local`，雲端原因為主）。連線上限 3 秒（`http_client_cloud_first`）；不預熱；快取鍵改用生效偏好。Workbench 預覽在雲端優先下直接跑完整路由、`final = true`（含錯誤）。`try_mt` 再擋一次機密（縱深防禦）。
+  - `set_settings` 保留 key 旗標（設定頁送回舊快照會把旗標蓋掉，雲端優先依賴它）。
+  - 設定頁「翻譯順序」三選一＋說明、key 旁說明、DeepL 免費層提醒。
+  - 文件：D14 修訂、PRD §4.4／§4.6／§7.1／§7.2／§9、ui-spec §6、README 隱私段。`CLAUDE.md` 未改（建議改法交主控）。
+  - `cargo test --lib` 205 綠、`tsc`＋`npm test` 75 綠。待 Kim 實機驗收雲端優先各項，之後續測階段三、四。
