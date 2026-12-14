@@ -58,9 +58,26 @@ fn apply_phrases(text: &str, p: &Phrases) -> String {
     out
 }
 
-/// 繁中後處理：Big5 閘門 → 台灣詞彙表。
+/// 繁中後處理：Big5 閘門 → 台灣詞彙表 → 刪全形標點後的半形空白。
 pub fn to_taiwan(text: &str) -> String {
-    apply_phrases(&apple_ffi::hans_to_hant_gated(text), phrases())
+    trim_space_after_fullwidth_punct(&apply_phrases(&apple_ffi::hans_to_hant_gated(text), phrases()))
+}
+
+/// 中文全形標點後面不該有半形空白（Kim 2026-12-14：Apple Translation 快速模式常輸出「捕魚。 每天早上」）。
+const FULLWIDTH_PUNCT: &[char] = &['。', '，', '、', '；', '：', '！', '？', '」', '』', '）', '】', '》', '〉', '…'];
+
+/// 刪掉全形標點後面緊接的半形空白／tab（連續幾個都刪）；換行保留。
+fn trim_space_after_fullwidth_punct(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut after_punct = false;
+    for c in text.chars() {
+        if after_punct && (c == ' ' || c == '\t') {
+            continue;
+        }
+        after_punct = FULLWIDTH_PUNCT.contains(&c);
+        out.push(c);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -106,5 +123,26 @@ mod tests {
         let p = parse("# c\nab\tX\nabc\tY Z\n");
         assert_eq!(apply_phrases("abcab-", &p), "YX-");
         assert_eq!(to_taiwan("Build v2.3.1 OK"), "Build v2.3.1 OK");
+    }
+
+    #[test]
+    fn half_width_space_after_fullwidth_punct_is_removed() {
+        let f = trim_space_after_fullwidth_punct;
+        assert_eq!(f("他每天出海捕魚。 每天早上都很早起。"), "他每天出海捕魚。每天早上都很早起。");
+        assert_eq!(f("。 ABC"), "。ABC");
+        assert_eq!(f("好，  然後\t、\t下一步"), "好，然後\t、下一步", "只刪標點後面的");
+        assert_eq!(f("「完成」 了！ 真的？ 對；  是： 嗎… 」 （註） 結束"), "「完成」了！真的？對；是：嗎…」（註）結束");
+        // 換行保留（空白在換行前也刪）
+        assert_eq!(f("第一段。\n下一段"), "第一段。\n下一段");
+        assert_eq!(f("第一段。 \n下一段"), "第一段。\n下一段");
+        // 非全形標點後的空白不動
+        assert_eq!(f("Sumi 1.0 版. Hello world, 你好 世界"), "Sumi 1.0 版. Hello world, 你好 世界");
+        assert_eq!(f(""), "");
+    }
+
+    #[test]
+    fn to_taiwan_also_trims_space_after_punct() {
+        assert_eq!(to_taiwan("確認。 然后继续"), to_taiwan("確認。然后继续"));
+        assert!(!to_taiwan("確認。 然後").contains(' '));
     }
 }

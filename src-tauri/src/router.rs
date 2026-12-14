@@ -421,6 +421,33 @@ fn reference_translation(
     backend.run_at(Strategy::HighFidelity, src, tgt, text).map(|tr| (tr, Strategy::HighFidelity))
 }
 
+/// 長文（超過 AI 上限）翻繁中用 lowLatency 顯示（Kim 2026-12-14：英翻繁中快速模式可接受、技術文件甚至較準；
+/// 中翻英快速模式會造字錯譯，所以只限目標繁中）。lowLatency 不支援的語言對（如法文）沿用參照的做法：
+/// 改 highFidelity 並記住。逾時直接回報、不再送 highFidelity：系統一次只翻一個（issues #24），
+/// 再送只會排在逾時那段後面。
+fn long_text_low_latency(
+    backend: &impl AppleBackend,
+    src: &str,
+    tgt: &str,
+    text: &str,
+) -> Result<providers::Translation, ProviderError> {
+    let cache = backend.low_latency_unsupported();
+    if !cache.contains(src, tgt) {
+        match backend.run_at(Strategy::LowLatency, src, tgt, text) {
+            Ok(tr) => return Ok(tr),
+            Err(ProviderError::Timeout) => return Err(ProviderError::Timeout),
+            Err(e) => {
+                cache.insert(src, tgt);
+                log::warn!(
+                    "apple-translation lowLatency failed ({}); {src}->{tgt} uses highFidelity from now on",
+                    e.log_code()
+                );
+            }
+        }
+    }
+    backend.run_at(Strategy::HighFidelity, src, tgt, text)
+}
+
 /// Apple 兩層（阻塞，在 blocking 執行緒跑：Apple Translation 不可在主執行緒同步等）。
 /// 成功回 (引擎, 譯文)；每層沒成功都記進 attempts。
 ///
@@ -457,9 +484,17 @@ fn apple_chain_blocking(
         }
     });
     if let Err(error) = fm_ready {
+        // 長文跳過 AI 且目標繁中：顯示 lowLatency（Kim 2026-12-14，見 `long_text_low_latency`）。
+        // 目標英文等其他語言的長文、以及模型因其他原因不能用時，維持 highFidelity。
+        let long_to_hant = matches!(error, ProviderError::Unavailable("too_long"))
+            && providers::apple_translation::apple_code(tgt) == "zh-Hant";
         attempts.push(skipped(Engine::AppleFm, error));
         return try_engine(Engine::AppleTranslation, at_ready, attempts, || {
-            backend.run_at(Strategy::HighFidelity, src, tgt, text)
+            if long_to_hant {
+                long_text_low_latency(backend, src, tgt, text)
+            } else {
+                backend.run_at(Strategy::HighFidelity, src, tgt, text)
+            }
         })
         .map(Hit::apple);
     }
@@ -1128,7 +1163,7 @@ mod tests {
         let f = fake(OK, OK);
         let (hit, attempts) = chain_text(&f, &long);
         assert_eq!(hit, Some(Engine::AppleTranslation));
-        assert_eq!(f.at_runs(), vec![Strategy::HighFidelity]);
+        assert_eq!(f.at_runs(), vec![Strategy::LowLatency], "長文目標繁中用 lowLatency 顯示");
         assert_eq!(f.engines(), vec![Engine::AppleTranslation]);
         assert!(matches!(attempts[0].error, ProviderError::Unavailable("too_long")));
     }
@@ -1618,5 +1653,66 @@ mod tests {
                 }
             }
         }
+    }
+
+    // ---- 長文跳過 AI：目標繁中顯示 lowLatency（Kim 2026-12-14）----
+
+    fn long_chain(f: &Fake, src: &str, tgt: &str, text: &str) -> (Option<(Engine, String)>, Vec<Attempt>) {
+        let mut attempts = Vec::new();
+        let hit = apple_chain_blocking(f, src, tgt, text, false, &mut attempts).map(|h| (h.engine, h.tr.text));
+        (hit, attempts)
+    }
+
+    #[test]
+    fn long_text_to_traditional_chinese_shows_low_latency() {
+        let f = with_ll(fake(OK, (Ok(()), Ok("高品質"))), Ok("快速"));
+        for (src, unit) in [("en", "a"), ("ja", "あ"), ("ko", "한")] {
+            f.ran.lock().unwrap().clear();
+            let text = unit.repeat(fm_max_chars(src, "zh-TW") + 1);
+            let (hit, _) = long_chain(&f, src, "zh-TW", &text);
+            assert_eq!(hit, Some((Engine::AppleTranslation, "快速".into())), "{src}->zh-TW");
+            assert_eq!(f.at_runs(), vec![Strategy::LowLatency]);
+        }
+    }
+
+    #[test]
+    fn long_text_to_english_keeps_high_fidelity() {
+        let f = with_ll(fake(OK, (Ok(()), Ok("High fidelity."))), Ok("Fast."));
+        let text = "字".repeat(fm_max_chars("zh", "en") + 1);
+        let (hit, _) = long_chain(&f, "zh", "en", &text);
+        assert_eq!(hit, Some((Engine::AppleTranslation, "High fidelity.".into())));
+        assert_eq!(f.at_runs(), vec![Strategy::HighFidelity]);
+    }
+
+    #[test]
+    fn long_text_low_latency_unsupported_falls_back_to_high_fidelity_and_remembers() {
+        let f = with_ll(fake(OK, (Ok(()), Ok("高品質"))), Err(ProviderError::Unsupported));
+        let text = "é".repeat(fm_max_chars("fr", "zh-TW") + 1);
+        let (hit, _) = long_chain(&f, "fr", "zh-TW", &text);
+        assert_eq!(hit, Some((Engine::AppleTranslation, "高品質".into())));
+        assert_eq!(f.at_runs(), vec![Strategy::LowLatency, Strategy::HighFidelity]);
+        assert!(f.cache.contains("fr", "zh-TW"));
+        f.ran.lock().unwrap().clear();
+        long_chain(&f, "fr", "zh-TW", &text);
+        assert_eq!(f.at_runs(), vec![Strategy::HighFidelity], "記住後直接 highFidelity");
+    }
+
+    #[test]
+    fn long_text_low_latency_timeout_does_not_queue_high_fidelity() {
+        let f = with_ll(fake(OK, (Ok(()), Ok("高品質"))), Err(ProviderError::Timeout));
+        let text = "a".repeat(fm_max_chars("en", "zh-TW") + 1);
+        let (hit, attempts) = long_chain(&f, "en", "zh-TW", &text);
+        assert_eq!(hit, None);
+        assert_eq!(f.at_runs(), vec![Strategy::LowLatency]);
+        assert!(matches!(attempts.last().unwrap().error, ProviderError::Timeout));
+        assert!(!f.cache.contains("en", "zh-TW"), "逾時不記");
+    }
+
+    #[test]
+    fn normal_length_replaced_ai_still_shows_high_fidelity() {
+        // 只改長文那條：一般長度 AI 被換掉時仍顯示 highFidelity
+        let f = with_ll(fake((Ok(()), Ok(HIJACK)), (Ok(()), Ok(HF))), Ok("市議會在星期二開會，討論新的自行車道。幾位居民發言支持這項計畫。"));
+        let (hit, _) = run_chain(&f);
+        assert_eq!(hit.map(|(_, t)| t), Some(HF.to_string()));
     }
 }
