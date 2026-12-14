@@ -192,6 +192,90 @@ fn burst(n: usize, out: &str) {
     write_jsonl(out, &rows);
 }
 
+/// 短句探針（公開自擬）：(來源, 目標, 原文)。
+const PROBE_EN: &str = "Please send me the meeting notes before Friday afternoon.";
+
+/// 一次 Apple Translation（指定策略與時限），回 (狀態, 毫秒)。
+fn at_once(strategy: Strategy, src: &str, tgt: &str, text: &str, limit_ms: u64) -> (&'static str, u128) {
+    let limit = std::time::Duration::from_millis(limit_ms);
+    let (r, ms) = timed(|| providers::apple_translation::translate_blocking(src, tgt, text, strategy, limit));
+    (r.map(|_| "ok").unwrap_or_else(|e| e.log_code()), ms)
+}
+
+/// 沒用過的語言對（＝全新 session，不共用 Swift 端快取）：en→ja/ko/de/fr 第一個語言包已裝的。
+fn fresh_pair() -> Option<&'static str> {
+    ["ja", "ko", "de", "fr"].into_iter().find(|t| providers::apple_translation::ready("en", t).is_ok())
+}
+
+/// contention（issues #24 根因）：長文 highFidelity 在背景跑（時限 60 秒，量它實際翻完的時間），
+/// 第 `cut` 毫秒時模擬 Sumi 逾時不等，之後每秒送一次短句探針（各 4 秒時限），直到長文翻完再多 3 輪。
+/// 探針三種輪流：① 已快取 session 的 lowLatency（en→繁中）② 全新 session 的 lowLatency（沒用過的語言對）
+/// ③ highFidelity（en→繁中）。另用 `probe` 模式從**另一個行程**送探針（④）。
+fn contention(samples: &str, id: &str, cut: u64, out: &str) {
+    let s = load(samples).into_iter().find(|s| s.id == id).expect("sample id");
+    let (src, tgt) = (s.src.clone().unwrap_or_else(|| detect_source(&s.text)), s.tgt.clone().unwrap_or_else(|| "en".into()));
+    let fresh = fresh_pair();
+    let mut rows = Vec::new();
+    // 基準：閒置時三種探針各 3 次（先暖好 en→繁中兩個 session；fresh 只在逾時後第一次用）
+    for _ in 0..3 {
+        for (k, strat) in [("cached_ll", Strategy::LowLatency), ("hf", Strategy::HighFidelity)] {
+            let (st, ms) = at_once(strat, "en", "zh-TW", PROBE_EN, 4_000);
+            eprintln!("[baseline] {k} {st} {ms}ms");
+            rows.push(json!({"phase": "baseline", "probe": k, "status": st, "ms": ms}));
+        }
+    }
+    let t0 = Instant::now();
+    let long_src = src.clone();
+    let long_tgt = tgt.clone();
+    let long_text = s.text.clone();
+    let long = std::thread::spawn(move || at_once(Strategy::HighFidelity, &long_src, &long_tgt, &long_text, 60_000));
+    std::thread::sleep(std::time::Duration::from_millis(cut));
+    eprintln!("[cut] {}ms：模擬 Sumi 逾時不等", t0.elapsed().as_millis());
+    let mut done_at: Option<u128> = None;
+    let mut after = 0;
+    let mut i = 0usize;
+    while after < 3 {
+        let (k, strat, tl) = match i % 3 {
+            0 => ("cached_ll", Strategy::LowLatency, "zh-TW"),
+            1 => ("fresh_ll", Strategy::LowLatency, fresh.unwrap_or("zh-TW")),
+            _ => ("hf", Strategy::HighFidelity, "zh-TW"),
+        };
+        let at = t0.elapsed().as_millis();
+        let (st, ms) = at_once(strat, "en", tl, PROBE_EN, 4_000);
+        eprintln!("[probe {}] t={at}ms {k}(en->{tl}) {st} {ms}ms long_done={done_at:?}", i + 1);
+        rows.push(json!({"phase": "after_cut", "t_ms": at, "probe": k, "tgt": tl, "status": st, "ms": ms, "long_done_ms": done_at}));
+        if done_at.is_none() && long.is_finished() {
+            done_at = Some(t0.elapsed().as_millis());
+        }
+        if done_at.is_some() {
+            after += 1;
+        }
+        i += 1;
+        std::thread::sleep(std::time::Duration::from_millis(1_000));
+        if t0.elapsed().as_secs() > 90 {
+            break;
+        }
+    }
+    let (st, ms) = long.join().unwrap();
+    eprintln!("[long] {id} {src}->{tgt} {} chars highFidelity {st} {ms}ms", s.text.chars().count());
+    rows.push(json!({"phase": "long", "id": id, "src": src, "tgt": tgt, "chars": s.text.chars().count(), "status": st, "ms": ms, "fresh_pair": fresh}));
+    write_jsonl(out, &rows);
+}
+
+/// probe：另一個行程用，每秒送一次 en→繁中 lowLatency 短句（4 秒時限）共 n 次。
+fn probe(n: usize, out: &str) {
+    let t0 = Instant::now();
+    let mut rows = Vec::new();
+    for i in 0..n {
+        let at = t0.elapsed().as_millis();
+        let (st, ms) = at_once(Strategy::LowLatency, "en", "zh-TW", PROBE_EN, 4_000);
+        eprintln!("[xproc {}] t={at}ms {st} {ms}ms", i + 1);
+        rows.push(json!({"i": i + 1, "t_ms": at, "status": st, "ms": ms}));
+        std::thread::sleep(std::time::Duration::from_millis(1_000));
+    }
+    write_jsonl(out, &rows);
+}
+
 /// 進入點：評估在背景執行緒跑，主執行緒跑 run loop（Apple Translation 需要，同 App）。
 pub fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -201,7 +285,9 @@ pub fn main() {
             Some("strategy") => strategy(&args[2]),
             Some("long") => long(&args[2], &args[3], args.get(4).and_then(|n| n.parse().ok()).unwrap_or(1)),
             Some("burst") => burst(args[2].parse().unwrap(), &args[3]),
-            _ => eprintln!("usage: live_eval guard <samples.json> <out.jsonl> | strategy <out.jsonl> | long <samples.json> <out.jsonl> [repeat] | burst <n> <out.jsonl>"),
+            Some("contention") => contention(&args[2], &args[3], args[4].parse().unwrap(), &args[5]),
+            Some("probe") => probe(args[2].parse().unwrap(), &args[3]),
+            _ => eprintln!("usage: live_eval guard <samples.json> <out.jsonl> | strategy <out.jsonl> | long <samples.json> <out.jsonl> [repeat] | burst <n> <out.jsonl> | contention <samples.json> <id> <cut_ms> <out.jsonl> | probe <n> <out.jsonl>"),
         }
         std::process::exit(0);
     });
