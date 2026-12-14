@@ -88,7 +88,7 @@ impl Surface {
     fn retry_hint(self) -> &'static str {
         match self {
             Surface::Glance => "再按一次 ⌘C 重試",
-            Surface::Workbench => "停頓後會自動重試，或按「AI 翻譯」",
+            Surface::Workbench => "停頓後會自動重試，或按「重新翻譯」",
         }
     }
 }
@@ -396,7 +396,7 @@ mod tests {
             let g = e.user_message_named("Apple 翻譯", Surface::Glance);
             let w = e.user_message_named("Apple 翻譯", Surface::Workbench);
             assert!(g.contains("再按一次 ⌘C 重試"), "{g}");
-            assert!(w.contains("停頓後會自動重試，或按「AI 翻譯」"), "{w}");
+            assert!(w.contains("停頓後會自動重試，或按「重新翻譯」"), "{w}");
             assert!(!w.contains("⌘C"), "Workbench 不叫使用者按 ⌘C");
         }
         // 其他錯誤兩邊相同

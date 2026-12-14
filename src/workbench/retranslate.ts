@@ -32,7 +32,7 @@ export function shouldApply(
  * - 譯文：看後端的 `final`（MT 回傳、或長文翻繁中時完整翻譯也只跑同一個快速模式）
  *   → 這就是最終結果，取消完整翻譯，也不標「· 預覽」。
  * - 超過本機長文上限／機密／空白：完整翻譯也是同樣結果 → 取消。
- * 手動按「AI 翻譯」不受影響（它自己會跑完整翻譯）。
+ * 手動按「重新翻譯」不受影響（它自己會跑完整翻譯）。
  */
 export function previewIsFinal(res: WbTranslation): boolean {
   switch (res.kind) {
@@ -50,7 +50,7 @@ export function previewIsFinal(res: WbTranslation): boolean {
 export interface RetranslateScheduler {
   /** 原文改了：作廢進行中的排程，previewDelay 後送預覽、AI_IDLE_MS 後視預覽結果送完整翻譯。 */
   schedule(text: string, previewDelay: number): void;
-  /** 手動「AI 翻譯」：中斷計時與等待，直接送完整翻譯。 */
+  /** 手動「重新翻譯」：中斷計時與等待，直接送完整翻譯。 */
   fullNow(text: string): void;
   /** 作廢進行中的排程（帶入新內容時）。 */
   cancel(): void;
@@ -61,7 +61,7 @@ export interface RetranslateScheduler {
  * - 1.5 秒到期時同版本的預覽已回來：最終結果 → 不送；不是 → 送。
  * - 1.5 秒到期時預覽還在飛：等它回來再決定。回來是最終結果 → 不送；失敗／過時／不是最終 → **立刻**送
  *   （不再等 1.5 秒）。所以同一段文字最多送 MT 一次，後端也不會因完整翻譯先送出而把預覽標成過時。
- * - 再次編輯或手動「AI 翻譯」：舊的計時與等待一律作廢。
+ * - 再次編輯或手動「重新翻譯」：舊的計時與等待一律作廢。
  * `sendPreview` 回傳「預覽是不是最終結果」；rejected 視同不是。
  */
 export function createRetranslateScheduler(deps: {

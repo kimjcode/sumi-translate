@@ -296,7 +296,7 @@ export default function Workbench() {
     });
   };
 
-  // 手動「AI 翻譯」：不等停頓，直接跑完整路由。
+  // 手動「重新翻譯」（Q5，原「AI 翻譯」）：不等停頓，直接跑完整路由。
   const onAiNow = () => {
     if (!original.trim()) return;
     rev.current += 1;
@@ -464,9 +464,9 @@ export default function Workbench() {
             className="wb-copy"
             onClick={onAiNow}
             disabled={!original.trim()}
-            title="不等停頓，直接用 Apple AI 模型翻譯（與 Apple 翻譯比對）"
+            title="不等停頓，立刻用 Apple AI 模型翻譯（與 Apple 翻譯比對）"
           >
-            AI 翻譯
+            重新翻譯
           </button>
           <button className="wb-copy" onClick={copyTranslation}>
             複製譯文

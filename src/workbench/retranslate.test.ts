@@ -68,8 +68,8 @@ describe("previewIsFinal", () => {
     expect(previewIsFinal({ kind: "stale" })).toBe(false);
   });
 
-  it("MT 預覽取消完整翻譯後，手動「AI 翻譯」（新版本號）與下一次預覽照常顯示", () => {
-    // 預覽不設 fullShownRev；手動 AI 翻譯會先把版本號 +1
+  it("MT 預覽取消完整翻譯後，手動「重新翻譯」（新版本號）與下一次預覽照常顯示", () => {
+    // 預覽不設 fullShownRev；手動重新翻譯會先把版本號 +1
     expect(shouldApply("full", 4, 4, null)).toBe(true);
     expect(shouldApply("preview", 5, 5, null)).toBe(true);
   });
@@ -173,7 +173,7 @@ describe("createRetranslateScheduler（issues #29）", () => {
     expect(fulls).toEqual(["AB"]); // A 的預覽晚回來也不觸發完整翻譯
   });
 
-  it("等待中手動按「AI 翻譯」→ 中斷等待直接送；預覽晚回來也不再送第二次", async () => {
+  it("等待中手動按「重新翻譯」→ 中斷等待直接送；預覽晚回來也不再送第二次", async () => {
     const { s, fulls } = setup([{ delayMs: 2_000, result: false }]);
     s.schedule("A", PREVIEW_DEBOUNCE_MS);
     await vi.advanceTimersByTimeAsync(1_700);
