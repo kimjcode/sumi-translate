@@ -69,7 +69,7 @@
 
 | # | 任務 | 說明 | 主要檔案 | 狀態 |
 |---|---|---|---|---|
-| 2.1 | 設定頁 | 「翻譯引擎：自動（推薦）／Apple AI 模型／Apple 翻譯／Google／DeepL」；顯示目前實際使用的引擎、Apple Intelligence 狀態與語言包狀態，未就緒時引導開啟或下載 | `SettingsView.tsx`、`settings.rs` | |
+| 2.1 | 設定頁 | 「翻譯引擎：自動（推薦）／Apple AI 模型／Apple 翻譯／Google／DeepL」；顯示目前實際使用的引擎、Apple Intelligence 狀態與語言包狀態，未就緒時引導開啟或下載。**接上時注意（外部審閱 #5）**：手動鎖定 Apple 且已有 key 時，長文上限提示不可再寫「填入 API Key 解鎖」，改為「切回自動或改選雲端引擎」 | `SettingsView.tsx`、`settings.rs` | |
 | 2.2 | 新使用者引導 | 權限 → 偵測可用引擎 → 必要時下載語言包 → 當場試翻一次；key 改成「想要更好品質」的升級選項 | 引導頁 | |
 | 2.3 | Glance | 維持譯完後整段一次顯示（Kim 偏好，2026-12-11）；**分開標示「AI 譯文」與「Apple 翻譯」**（現在都標 Apple），並提供「改用 Apple 翻譯」按鈕，作為注入防線的最後一道人為檢查 | `src/glance/` | 完成（2026-12-13）：標頭分開標示（隨 2.5）＋「改用 Apple 翻譯」按鈕（見 2.6）；維持整段一次顯示 |
 | 2.4 | 語言包下載 | Glance 遇到 NotInstalled **不跳任何 UI**，只顯示訊息並退回；下載只在引導頁和設定頁，做法是自己的 NSPanel 掛 `.translationTask` 呼叫 `prepareTranslation()` | `swift/`、`SettingsView.tsx` | |

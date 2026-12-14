@@ -64,6 +64,7 @@ docs/           PRD、architecture
 - 剪貼簿讀取用 Tauri clipboard plugin 或 `arboard`。
 - 發布目前只做 ad-hoc 簽章（D13）；正式版 `v1.0.0` 再接 Developer ID 簽章 + 公證（Gatekeeper）。
 - Apple Translation：**不可在主執行緒同步等翻譯結果**（會死鎖）；所有等待都要有逾時；來源語言由本機判斷（D6 已部分取代）。
+- Apple Translation **全系統只有一條佇列**（跨 session／策略／語言對／行程），**送出後無法取消**（`Task.cancel()`、`TranslationSession.cancel()` 都不會讓系統停）：長篇 highFidelity 會卡住之後所有翻譯。打字預覽與背景路徑**不可送 highFidelity**；長文依 D14 的上限分流（issues #24）。
 - 裝置端模型：`prewarm` **必須帶與實際提示開頭一致的 `promptPrefix`**，否則之後常把原文照抄或改寫成原語言（issues #22）。翻譯用 `respond`、不用串流（Glance 不搶焦點，系統一律當背景程序，背景串流更容易被限速）；模型全系統共用、一次只處理一個請求，Sumi 同時只送一個；guardrail 錯誤可能其實是限速，一律視為「這次不可用」改走 Apple Translation。
 
 ## 建置順序（嚴格照階段，不要跳）

@@ -40,7 +40,8 @@ Glance 與 Workbench 共用這個順序；設定頁顯示目前使用的引擎�
   - **目標繁中**的長文改用 **lowLatency**（2,000–3,000 字 ≤ 2.7 秒；英翻中品質可接受）；不支援 lowLatency 的語言對改 highFidelity 並記住；lowLatency 逾時直接報錯，不補送 highFidelity（只會排在後面）。
   - **中／日／韓 → 拉丁語系**：301–500 字 highFidelity；**超過 500 字為本機長文上限**：僅「自動」模式且有 MT key 時改走 MT，沒有 key 或手動鎖定 Apple 引擎時不翻譯並提示分段或填 key（不得未經同意送雲端）。lowLatency 中翻英會造字錯譯，不用。
   - 不採用：放寬逾時（延長全系統卡住時間）、段落切塊＋進度 UI（總時間仍約 20 秒、增加複雜度，不合 Glance 快查定位）。
-  - Workbench 打字預覽永遠不送 highFidelity（送出無法取消）。
+  - Workbench 打字預覽永遠不送 highFidelity（送出無法取消）；預覽只在完整翻譯本來就走 MT 時才用 MT（Apple Translation 可用但沒有快速模式時不預覽、不送雲端），預覽已由 MT 回傳就不再跑完整翻譯（外部審閱 #1，Kim 2026-12-14）。
+  - 超過 AI 上限一律不送裝置端模型，即使沒有 Apple Translation：有 MT key（自動模式）走 MT，否則不翻譯並提示下載語言包或填 key（外部審閱 #8，Kim 2026-12-14 選 a）。AI 上限以內的「未經比對」退路不變。
   - 繁中後處理刪除全形標點後的半形空白（lowLatency 常見），只套 Apple 引擎輸出。
 - **2,000 字截斷全 App 統一**（Glance 與 Workbench 都走 `filter::classify`，D3 第 6 條不變）。
 
