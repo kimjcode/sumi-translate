@@ -96,6 +96,10 @@ pub enum WbTranslation {
     Empty,
     /// 已被更新的編輯取代（M2）：前端忽略，不回填，避免慢回的舊譯文蓋掉新的。
     Stale,
+    /// 中日韓→拉丁語系超過本機長文上限、又不能送 MT（issues #24）：預覽與完整翻譯都直接顯示提示。
+    TooLong {
+        message: String,
+    },
     Error {
         message: String,
     },
@@ -234,7 +238,15 @@ async fn run_mt(
     // 走路由層：配對模式會自動解析方向、依 D14 選引擎（與 Glance 一致）。
     let routed = match mode {
         WbMode::Preview => {
-            crate::router::translate_preview(&snapshot, provider, api_key.as_deref(), &client, &text).await
+            crate::router::translate_preview(
+                &snapshot,
+                crate::router::EnginePref::Auto,
+                provider,
+                api_key.as_deref(),
+                &client,
+                &text,
+            )
+            .await
         }
         WbMode::Full => {
             // 設定頁手動指定引擎（計畫 2.1）接上前一律自動，與 Glance 一致。
@@ -266,6 +278,10 @@ async fn run_mt(
                 engine: routed.engine,
             }
         }
+        // 超過本機長文上限：預覽也直接顯示提示（不先閃出預覽再報錯）。
+        Err(e) if matches!(e.error, ProviderError::TooLongForLocal) => WbTranslation::TooLong {
+            message: e.user_message(),
+        },
         Err(e) => WbTranslation::Error {
             message: e.user_message(),
         },

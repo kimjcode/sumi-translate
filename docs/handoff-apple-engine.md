@@ -125,3 +125,8 @@
   - ② `zh_tw::to_taiwan` 最後一步刪掉全形標點（。，、；：！？」』）】》〉…）後的半形空白／tab，換行保留。只有 Apple 兩個引擎經過這層，MT 不經過。
   - ③ 取消實驗（repo 外臨時 Swift 程式，正式流程未改；接電源）：`Task.cancel()`、`TranslationSession.cancel()`、兩者都做各 2 輪，加 1 輪對照。系統都照原本時間（約 20.5–21.7 秒）翻完長文，短句在那之前一律排隊逾時；取消無效，寫進 issues #24。
   - `cargo test --lib` 162 綠（新增 7）。目標英文長文的修法待 Kim。
+- 2026-12-14：**#24 最後一塊（Kim 拍板）**：
+  - `router::length_route`：中／日／韓 → 英文等拉丁語系 > 500 字（`LOCAL_MAX_CJK_TO_LATIN`）時，「自動」＋有 key 直接 MT；沒有 key 或手動鎖定 Apple（新增 `EnginePref::Apple`，有 key 也不送 MT）回 `ProviderError::TooLongForLocal`，提示「超過本機長文上限（500 字），請分段處理，或於設定填入 API Key 解鎖」；手動 MT 照 MT 規則。301–500 字照舊走 Apple Translation highFidelity。
+  - Workbench 打字預覽改為只送 lowLatency：原本 lowLatency 不支援或逾時會改送 highFidelity，已拿掉；已記住不支援的語言對連 lowLatency 都不送。預覽也先判斷長度：`translate_preview` 新增 `pref` 參數，超過上限直接回提示，前端新增 `too_long`，預覽與完整翻譯都清掉譯文、顯示提示。
+  - 手動鎖定 Apple 時，完整翻譯沒參照也不讓給 MT，失敗就報 Apple 的錯誤。
+  - `cargo test --lib` 167 綠（新增 5，原「預覽不支援時退 highFidelity」測試改成「預覽絕不送 highFidelity」）；`tsc`＋`npm test` 34 綠。設定頁 2.1 未做，App 目前一律自動。

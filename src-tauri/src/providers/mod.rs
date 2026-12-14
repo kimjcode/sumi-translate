@@ -53,6 +53,8 @@ pub enum ProviderError {
     Timeout,
     /// 輸出看起來沒翻（照抄原文、換成原語言、空白）。
     Untranslated,
+    /// 中／日／韓 → 拉丁語系超過本機長文上限，又不能送 MT（沒有 key 或手動鎖定 Apple；issues #24）。
+    TooLongForLocal,
 }
 
 impl ProviderError {
@@ -98,6 +100,10 @@ impl ProviderError {
             ProviderError::Unavailable(_) => format!("{name}暫時無法使用 — 請稍後再試"),
             ProviderError::Timeout => format!("{name}回應逾時 — 再按一次 ⌘C 重試"),
             ProviderError::Untranslated => format!("{name}沒有產生譯文 — 再按一次 ⌘C 重試"),
+            ProviderError::TooLongForLocal => format!(
+                "超過本機長文上限（{} 字），請分段處理，或於設定填入 API Key 解鎖",
+                crate::router::LOCAL_MAX_CJK_TO_LATIN
+            ),
         }
     }
 
@@ -113,6 +119,7 @@ impl ProviderError {
             ProviderError::Unavailable(code) => code,
             ProviderError::Timeout => "timeout",
             ProviderError::Untranslated => "untranslated",
+            ProviderError::TooLongForLocal => "too_long_local",
         }
     }
 }

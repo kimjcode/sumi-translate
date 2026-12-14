@@ -189,6 +189,12 @@ export default function Workbench() {
           case "stale":
             // 已被更新的編輯取代：忽略，不回填（避免舊譯文蓋掉新的）。
             break;
+          case "too_long":
+            // 超過本機長文上限：預覽與完整翻譯都直接顯示提示，不先閃出預覽譯文。
+            setTranslated("");
+            setSource(null);
+            setStatus(res.message);
+            break;
           case "error":
             // 預覽失敗（例如沒有 Apple Translation 也沒有 key）不打擾，等停頓後的完整翻譯回報。
             if (mode === "full") setStatus(res.message);

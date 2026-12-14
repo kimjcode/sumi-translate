@@ -50,6 +50,9 @@ pub enum EnginePref {
     /// 使用者手動指定 Google／DeepL：只走 MT，失敗就報錯，不改用其他引擎。
     #[allow(dead_code)] // 設定頁手動指定引擎（計畫 2.1）接上後使用
     Mt,
+    /// 使用者手動鎖定 Apple 本機引擎：只走裝置端模型／Apple Translation，**絕不自動送雲端 MT**。
+    #[allow(dead_code)] // 設定頁手動指定引擎（計畫 2.1）接上後使用
+    Apple,
 }
 
 impl EnginePref {
@@ -58,6 +61,7 @@ impl EnginePref {
         match self {
             EnginePref::Auto => "auto",
             EnginePref::Mt => "mt",
+            EnginePref::Apple => "apple",
         }
     }
 }
@@ -615,14 +619,53 @@ fn timed<T>(f: impl FnOnce() -> T) -> (T, u128) {
 /// （M1 約慢 1.8–2 倍、低電量模式約 1.25 倍）。中文翻英文每千字 14–23 秒（767 字就逾時）、
 /// 英文翻繁中每千字約 5.5 秒；其他方向未實測，取中間值。
 pub fn fm_max_chars(src: &str, tgt: &str) -> usize {
-    let cjk = |l: &str| matches!(l, "zh" | "ja" | "ko");
-    let (s, t) = (base_lang(src), base_lang(tgt));
-    match (s.as_str(), t.as_str()) {
+    if cjk_to_latin(src, tgt) {
         // 中／日／韓 → 英文等拉丁語系：譯文膨脹最多
-        (s, t) if cjk(s) && !cjk(t) => 300,
+        return 300;
+    }
+    match (base_lang(src).as_str(), base_lang(tgt).as_str()) {
         ("en", "zh") => 1_000,
         _ => 500,
     }
+}
+
+/// 中／日／韓 → 英文等拉丁語系（目標不是中日韓）。
+fn cjk_to_latin(src: &str, tgt: &str) -> bool {
+    let cjk = |l: &str| matches!(l, "zh" | "ja" | "ko");
+    cjk(&base_lang(src)) && !cjk(&base_lang(tgt))
+}
+
+/// 中／日／韓 → 拉丁語系超過這個字數，本機引擎都不翻（Kim 2026-12-14，issues #24）：
+/// 模型 ≤ 300 字；301–500 字走 Apple Translation highFidelity；再長 highFidelity 會逾時、
+/// 而且送出就取消不了，會卡住全系統翻譯佇列（中翻英快速模式又會造字錯譯，不能用）。
+pub const LOCAL_MAX_CJK_TO_LATIN: usize = 500;
+
+/// 依長度與方向決定這次怎麼走（Glance 與 Workbench 共用，預覽也先判斷）。
+#[derive(Debug, PartialEq, Eq)]
+enum LengthRoute {
+    /// 照一般流程（引擎偏好決定）。
+    Normal,
+    /// 自動模式＋有 MT key：直接走 MT，不送本機引擎。
+    MtOnly,
+    /// 不送任何引擎，直接提示「超過本機長文上限」（沒有 key，或手動鎖定 Apple）。
+    TooLong,
+}
+
+fn length_route(pref: EnginePref, src: &str, tgt: &str, chars: usize, has_mt_key: bool) -> LengthRoute {
+    // 手動指定 MT 照 MT 規則走；其他方向（→繁中等）不受影響。
+    if pref == EnginePref::Mt || !cjk_to_latin(src, tgt) || chars <= LOCAL_MAX_CJK_TO_LATIN {
+        return LengthRoute::Normal;
+    }
+    match pref {
+        EnginePref::Auto if has_mt_key => LengthRoute::MtOnly,
+        // 沒有 key；或手動鎖定 Apple（有 key 也不可自動送雲端）。
+        _ => LengthRoute::TooLong,
+    }
+}
+
+fn too_long_error() -> RouteError {
+    log::info!("text over local long-text limit for this direction; not sent to any engine");
+    RouteError { engine: Engine::AppleTranslation, error: ProviderError::TooLongForLocal }
 }
 
 /// 一層：可用才跑；沒成功就記一筆 Attempt。log 只記引擎、狀態代號、毫秒。
@@ -681,9 +724,10 @@ pub async fn apple_translation_only(src: &str, tgt: &str, text: &str) -> Result<
         .map(|tr| tr.text)
 }
 
-/// Workbench 打字預覽（計畫 2.9，Kim 2026-12-13）：只用 Apple Translation 快速模式（lowLatency；
-/// 該語言對不支援就 highFidelity），不跑裝置端模型——模型全系統一次只處理一個請求、每次約 1–2 秒，
-/// 只在停頓較久或手動時才跑（走 `translate_routed`）。
+/// Workbench 打字預覽（計畫 2.9，Kim 2026-12-13）：只用 Apple Translation 快速模式（lowLatency），
+/// 不跑裝置端模型——模型全系統一次只處理一個請求、每次約 1–2 秒，只在停頓較久或手動時才跑（走 `translate_routed`）。
+/// **絕不送 highFidelity**（Kim 2026-12-14）：送出就取消不了、會卡住全系統翻譯佇列（issues #24），
+/// 每 0.4 秒打字送一次會堆積。lowLatency 不支援（或已記住不支援）、逾時就沒有預覽，等完整翻譯。
 fn preview_blocking(
     backend: &impl AppleBackend,
     src: &str,
@@ -697,13 +741,27 @@ fn preview_blocking(
         return None;
     }
     try_engine(engine, backend.ready(engine, src, tgt), attempts, || {
-        reference_translation(backend, src, tgt, text).map(|(tr, _)| tr)
+        let cache = backend.low_latency_unsupported();
+        if cache.contains(src, tgt) {
+            return Err(ProviderError::Unavailable("no_low_latency"));
+        }
+        let r = backend.run_at(Strategy::LowLatency, src, tgt, text);
+        if let Err(e) = &r {
+            if !matches!(e, ProviderError::Timeout) {
+                // 同參照的做法記住，完整翻譯直接走 highFidelity。
+                cache.insert(src, tgt);
+            }
+        }
+        r
     })
 }
 
-/// Workbench 打字預覽入口：Apple Translation 快速模式 → MT（有 key 才有）。不跑裝置端模型。
+/// Workbench 打字預覽入口：Apple Translation 快速模式 → MT（有 key 才有）。不跑裝置端模型、不送 highFidelity。
+/// 先判斷長度與方向：超過本機長文上限又不能送 MT 時直接回提示，不先閃出預覽。
+/// 手動指定 MT 只走 MT；手動鎖定 Apple 不送 MT。
 pub async fn translate_preview(
     settings: &Settings,
+    pref: EnginePref,
     provider: Provider,
     api_key: Option<&str>,
     client: &reqwest::Client,
@@ -711,18 +769,29 @@ pub async fn translate_preview(
 ) -> Result<Routed, RouteError> {
     let src = detect_source(text);
     let tgt = resolve_direction(settings, &src);
-    let (s, t, x) = (src.clone(), tgt.clone(), text.to_string());
-    let (hit, attempts) = tauri::async_runtime::spawn_blocking(move || {
-        let mut attempts = Vec::new();
-        let hit = preview_blocking(&SystemApple, &s, &t, &x, &mut attempts);
-        (hit, attempts)
-    })
-    .await
-    .unwrap_or_else(|_| (None, Vec::new()));
-    if let Some(tr) = hit {
-        return Ok(routed_from(Hit::apple(tr), src, tgt));
+    let mut attempts = Vec::new();
+    match length_route(pref, &src, &tgt, text.chars().count(), api_key.is_some()) {
+        LengthRoute::TooLong => return Err(too_long_error()),
+        LengthRoute::MtOnly => {}
+        LengthRoute::Normal if pref == EnginePref::Mt => {}
+        LengthRoute::Normal => {
+            let (s, t, x) = (src.clone(), tgt.clone(), text.to_string());
+            let (hit, apple_attempts) = tauri::async_runtime::spawn_blocking(move || {
+                let mut attempts = Vec::new();
+                let hit = preview_blocking(&SystemApple, &s, &t, &x, &mut attempts);
+                (hit, attempts)
+            })
+            .await
+            .unwrap_or_else(|_| (None, Vec::new()));
+            if let Some(tr) = hit {
+                return Ok(routed_from(Hit::apple(tr), src, tgt));
+            }
+            attempts = apple_attempts;
+            if pref == EnginePref::Apple {
+                return Err(pick_error(attempts).unwrap_or_else(apple_unavailable));
+            }
+        }
     }
-    let mut attempts = attempts;
     match try_mt(provider, api_key, client, text, &src, &tgt).await {
         Ok(routed) => Ok(routed),
         Err(attempt) => {
@@ -746,9 +815,15 @@ pub async fn translate_routed(
     let tgt = resolve_direction(settings, &src);
 
     let mut attempts = Vec::new();
-    if pref == EnginePref::Auto {
+    let route = length_route(pref, &src, &tgt, text.chars().count(), api_key.is_some());
+    if route == LengthRoute::TooLong {
+        return Err(too_long_error());
+    }
+    // 長文（中日韓→拉丁語系 > 500 字）自動模式＋有 key：直接 MT，不送本機引擎；手動指定 MT 也不跑 Apple。
+    if route == LengthRoute::Normal && pref != EnginePref::Mt {
         let (s, t, x) = (src.clone(), tgt.clone(), text.to_string());
-        let has_mt_key = api_key.is_some();
+        // 手動鎖定 Apple：沒有參照時也不讓給 MT（不會送 MT）。
+        let has_mt_key = pref == EnginePref::Auto && api_key.is_some();
         let (hit, apple_attempts) = tauri::async_runtime::spawn_blocking(move || {
             let mut attempts = Vec::new();
             let hit = apple_chain_blocking(&SystemApple, &s, &t, &x, has_mt_key, &mut attempts);
@@ -760,6 +835,9 @@ pub async fn translate_routed(
             return Ok(routed_from(hit, src, tgt));
         }
         attempts = apple_attempts;
+        if pref == EnginePref::Apple {
+            return Err(pick_error(attempts).unwrap_or_else(apple_unavailable));
+        }
     }
 
     match try_mt(provider, api_key, client, text, &src, &tgt).await {
@@ -783,6 +861,10 @@ pub async fn translate_routed(
         }
     }
     Err(pick_error(attempts).expect("MT attempt always recorded"))
+}
+
+fn apple_unavailable() -> RouteError {
+    RouteError { engine: Engine::AppleTranslation, error: ProviderError::Unsupported }
 }
 
 /// 最後一層 MT（有 key 才有）。沒成功回一筆 Attempt。
@@ -1525,12 +1607,43 @@ mod tests {
     }
 
     #[test]
-    fn preview_falls_back_to_high_fidelity_for_unsupported_pairs() {
+    fn preview_never_sends_high_fidelity() {
+        // Kim 2026-12-14：highFidelity 送出就取消不了、會卡住全系統翻譯佇列（issues #24）
+        // ① lowLatency 不支援：沒有預覽（等完整翻譯），記住語言對；之後的預覽連 lowLatency 都不送
         let f = with_ll(fake(OK, (Ok(()), Ok(HF))), Err(ProviderError::Unsupported));
-        assert_eq!(preview(&f, "en").0.as_deref(), Some(HF));
+        assert_eq!(preview(&f, "en").0, None);
+        assert_eq!(f.at_runs(), vec![Strategy::LowLatency]);
+        assert!(f.cache.contains("en", "zh-TW"), "語言對快取與 Glance 共用");
         f.ran.lock().unwrap().clear();
-        preview(&f, "en");
-        assert_eq!(f.at_runs(), vec![Strategy::HighFidelity], "語言對快取與 Glance 共用");
+        assert_eq!(preview(&f, "en").0, None);
+        assert!(f.at_runs().is_empty());
+        // ② lowLatency 逾時：不補送 highFidelity，也不記
+        let f = with_ll(fake(OK, (Ok(()), Ok(HF))), Err(ProviderError::Timeout));
+        assert_eq!(preview(&f, "en").0, None);
+        assert_eq!(f.at_runs(), vec![Strategy::LowLatency]);
+        assert!(!f.cache.contains("en", "zh-TW"));
+        // ③ Glance 已記住不支援的語言對：預覽不送任何 Apple Translation
+        let f = fake(OK, (Ok(()), Ok(HF)));
+        f.cache.insert("en", "zh-TW");
+        assert_eq!(preview(&f, "en").0, None);
+        assert!(f.at_runs().is_empty());
+    }
+
+    #[test]
+    fn preview_of_mid_length_cjk_to_english_is_low_latency_only() {
+        // 301–500 字中翻英：完整翻譯才送 highFidelity，預覽只送 lowLatency
+        let f = with_ll(fake(OK, (Ok(()), Ok("High fidelity."))), Ok("Fast."));
+        let text = "字".repeat(400);
+        let mut attempts = Vec::new();
+        let hit = preview_blocking(&f, "zh", "en", &text, &mut attempts).map(|t| t.text);
+        assert_eq!(hit.as_deref(), Some("Fast."));
+        assert_eq!(f.at_runs(), vec![Strategy::LowLatency]);
+        // 同一段的完整翻譯：跳過模型、走 highFidelity
+        f.ran.lock().unwrap().clear();
+        let mut attempts = Vec::new();
+        let hit = apple_chain_blocking(&f, "zh", "en", &text, false, &mut attempts).map(|h| h.tr.text);
+        assert_eq!(hit.as_deref(), Some("High fidelity."));
+        assert_eq!(f.at_runs(), vec![Strategy::HighFidelity]);
     }
 
     #[test]
@@ -1714,5 +1827,75 @@ mod tests {
         let f = with_ll(fake((Ok(()), Ok(HIJACK)), (Ok(()), Ok(HF))), Ok("市議會在星期二開會，討論新的自行車道。幾位居民發言支持這項計畫。"));
         let (hit, _) = run_chain(&f);
         assert_eq!(hit.map(|(_, t)| t), Some(HF.to_string()));
+    }
+
+    // ---- 中日韓→拉丁語系長文分流（Kim 2026-12-14，issues #24）----
+
+    #[test]
+    fn length_route_for_cjk_to_latin_long_text() {
+        use EnginePref::*;
+        let n = LOCAL_MAX_CJK_TO_LATIN;
+        // 自動＋有 key → MT；自動＋無 key → 提示
+        assert_eq!(length_route(Auto, "zh", "en", n + 1, true), LengthRoute::MtOnly);
+        assert_eq!(length_route(Auto, "zh", "en", n + 1, false), LengthRoute::TooLong);
+        // 手動鎖 Apple：有 key 也不送 MT
+        assert_eq!(length_route(Apple, "zh", "en", n + 1, true), LengthRoute::TooLong);
+        assert_eq!(length_route(Apple, "ja", "en", n + 1, false), LengthRoute::TooLong);
+        // 手動指定 MT 照 MT 規則
+        assert_eq!(length_route(Mt, "zh", "en", n + 1, true), LengthRoute::Normal);
+        assert_eq!(length_route(Mt, "zh", "en", n + 1, false), LengthRoute::Normal);
+        // 剛好 500 字照一般流程（301–500 走 Apple Translation highFidelity）
+        for pref in [Auto, Apple] {
+            assert_eq!(length_route(pref, "zh", "en", n, false), LengthRoute::Normal);
+        }
+        // 日／韓 → 其他拉丁語系同樣適用
+        assert_eq!(length_route(Auto, "ko", "fr", n + 1, false), LengthRoute::TooLong);
+        assert_eq!(length_route(Auto, "ja", "en", n + 1, true), LengthRoute::MtOnly);
+        // 其他方向不變：→繁中、英→其他
+        assert_eq!(length_route(Auto, "en", "zh-TW", 2_000, false), LengthRoute::Normal);
+        assert_eq!(length_route(Auto, "ja", "zh-TW", 2_000, false), LengthRoute::Normal);
+        assert_eq!(length_route(Apple, "en", "fr", 2_000, true), LengthRoute::Normal);
+    }
+
+    #[test]
+    fn too_long_message_tells_user_how_to_proceed() {
+        let m = too_long_error().user_message();
+        assert_eq!(m, "超過本機長文上限（500 字），請分段處理，或於設定填入 API Key 解鎖");
+    }
+
+    fn zh_long() -> String {
+        // 中文、超過 500 字（本機判斷來源＝中文，配對模式翻英文）
+        "今天的會議討論新版本的發布時程與測試計畫。".repeat(30)
+    }
+
+    #[test]
+    fn long_cjk_to_english_without_key_returns_hint_without_any_engine() {
+        // 不送任何引擎（沒有 key：MT 也不會被呼叫），Glance／Workbench 完整翻譯與預覽都直接回提示
+        let text = zh_long();
+        assert!(text.chars().count() > LOCAL_MAX_CJK_TO_LATIN);
+        let s = Settings::default();
+        let client = reqwest::Client::new();
+        for pref in [EnginePref::Auto, EnginePref::Apple] {
+            let full = tauri::async_runtime::block_on(translate_routed(&s, pref, Provider::Google, None, &client, &text));
+            assert!(matches!(full.err().map(|e| e.error), Some(ProviderError::TooLongForLocal)), "{pref:?} full");
+            let pv = tauri::async_runtime::block_on(translate_preview(&s, pref, Provider::Google, None, &client, &text));
+            assert!(matches!(pv.err().map(|e| e.error), Some(ProviderError::TooLongForLocal)), "{pref:?} preview");
+        }
+    }
+
+    #[test]
+    fn apple_lock_with_key_still_returns_hint_and_never_calls_mt() {
+        // 有 key（假的）但鎖定 Apple：回提示；若送了 MT 會是網路／API 錯誤而不是 TooLongForLocal
+        let text = zh_long();
+        let s = Settings::default();
+        let client = reqwest::Client::new();
+        let full = tauri::async_runtime::block_on(translate_routed(
+            &s, EnginePref::Apple, Provider::Google, Some("not-a-real-key"), &client, &text,
+        ));
+        assert!(matches!(full.err().map(|e| e.error), Some(ProviderError::TooLongForLocal)));
+        let pv = tauri::async_runtime::block_on(translate_preview(
+            &s, EnginePref::Apple, Provider::Google, Some("not-a-real-key"), &client, &text,
+        ));
+        assert!(matches!(pv.err().map(|e| e.error), Some(ProviderError::TooLongForLocal)));
     }
 }

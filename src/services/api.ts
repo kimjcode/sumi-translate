@@ -39,6 +39,8 @@ export type WbTranslation =
   | { kind: "secret" }
   | { kind: "empty" }
   | { kind: "stale" }
+  // 中日韓→拉丁語系超過本機長文上限、又不能送 MT（issues #24）：預覽也直接顯示提示。
+  | { kind: "too_long"; message: string }
   | { kind: "error"; message: string };
 
 export interface DictMeaning {
