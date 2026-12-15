@@ -13,7 +13,7 @@ macOS 常駐翻譯工具。複製文字 → 雙擊 `⌘C` 跳出翻譯浮窗（G
 ## 技術選型（已鎖定，不要擅自更換）
 - 框架：**Tauri**（Rust 後端 + React 前端）。**不要**改用 Electron 或純 Swift。Apple 本機功能（Translation、Foundation Models、NaturalLanguage）以 Swift 橋接呼叫：`build.rs` 用 `xcrun swiftc` 編成 static lib、framework 一律 weak link，**不加任何 Swift 套件**（D14、決策 B）。
 - 平台：**macOS only**。不寫跨平台抽象層。
-- 預設翻譯：**單一 App，執行時依機器能力依序退回**（D14）：Apple 裝置端模型（macOS 26+、M1+、已開 Apple Intelligence）→ Apple Translation（macOS 26.4+、語言包已裝）→ MT（Google/DeepL，需 key）。深度理解/文法走 **Gemini**（預設 LLM provider）。
+- 預設翻譯：設定「翻譯順序」預設**自動**（D14，Kim 2026-12-14 修訂）——有 Google/DeepL key 時**雲端優先**（MT 失敗自動退回 Apple 本機引擎），沒 key 時**本機優先**（Apple 裝置端模型 → Apple Translation → MT）；可改「本機優先」或「僅限本機」（永不送 MT）。深度理解/文法走 **Gemini**（預設 LLM provider）。
 - App 最低系統版本 **macOS 12.0**（決策 D；設在 `src-tauri/Info.plist` 的 `LSMinimumSystemVersion`，見 issues #23）。
 
 ## 架構（五層，Glance / Workbench 共用後端）
