@@ -176,6 +176,8 @@ fn show(app: &AppHandle, msg: GlanceMsg) {
         Some(e) => glance::set_expandable(app, e),
         None => glance::clear_expandable(app),
     }
+    // 翻譯中不算閒置（issues #31）：要在 show_at_cursor 開始計時之前設好。
+    glance::set_loading(app, matches!(msg, GlanceMsg::Loading { .. }));
     let _ = app.emit_to(glance::GLANCE_LABEL, STATE_EVENT, msg);
     glance::show_at_cursor(app);
 }
@@ -274,6 +276,8 @@ fn translate_and_show(app: &AppHandle, text: String, truncated: bool) {
                         fallback_notice: routed.fallback_notice,
                     },
                 );
+                // 結果出來才開始算閒置（issues #31）。
+                glance::set_loading(&app2, false);
                 glance::touch_idle(&app2);
             }
             Err(message) => {
@@ -293,6 +297,7 @@ fn translate_and_show(app: &AppHandle, text: String, truncated: bool) {
                     },
                 );
                 let _ = app2.emit_to(glance::GLANCE_LABEL, STATE_EVENT, GlanceMsg::Error { message });
+                glance::set_loading(&app2, false);
                 glance::touch_idle(&app2);
             }
         }

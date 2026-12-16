@@ -18,6 +18,8 @@ use crate::settings::SettingsState;
 pub const GLANCE_LABEL: &str = "glance";
 /// 隱藏前先讓前端淡出（ui-spec：120ms）。
 const FADE_OUT_MS: u64 = 130;
+/// 翻譯中不算閒置（issues #31）；只留這個安全上限，防止結果永遠沒回來時浮窗一直掛著。
+const LOADING_MAX_MS: u64 = 60_000;
 pub const WILL_HIDE_EVENT: &str = "glance://will-hide";
 
 define_class!(
@@ -46,6 +48,8 @@ pub struct GlanceState {
     pub visible: AtomicBool,
     /// 每次 show / 活動 +1；閒置計時器以此判斷自己是否已過期。
     pub idle_generation: AtomicU64,
+    /// 正在顯示「翻譯中」：閒置計時暫停（只剩安全上限），結果／錯誤出來才開始算。
+    loading: AtomicBool,
     /// 當下可展開到 Workbench 的內容（只有顯示 Result 時有值）。
     /// 浮窗拿不到鍵盤焦點，⌘↩ 由全域 tap 處理，需從這裡取內容。
     expandable: Mutex<Option<Expandable>>,
@@ -70,6 +74,11 @@ pub fn set_expandable(app: &AppHandle, expandable: Expandable) {
 /// 清掉可展開內容（loading / secret / error 時）。
 pub fn clear_expandable(app: &AppHandle) {
     *app.state::<GlanceState>().expandable.lock().expect("expandable poisoned") = None;
+}
+
+/// 標記浮窗是否正在顯示「翻譯中」（pipeline 每次送出狀態時呼叫，要在 show／touch_idle 之前）。
+pub fn set_loading(app: &AppHandle, loading: bool) {
+    app.state::<GlanceState>().loading.store(loading, Ordering::SeqCst);
 }
 
 /// 取出當下可展開內容（⌘↩ 觸發展開時用）。
@@ -146,7 +155,7 @@ pub fn show_at_cursor(app: &AppHandle) {
             log::info!("glance show (flag was {flag_was}, panel on screen: {was_on_screen})");
         }
     });
-    touch_idle(app);
+    arm_idle(app, false);
 }
 
 /// 隱藏浮窗：先通知前端淡出，120ms 後 orderOut。任意執行緒可呼叫。
@@ -188,21 +197,41 @@ pub fn hide(app: &AppHandle, reason: &'static str) {
     });
 }
 
-/// 重置閒置計時：每次 show、收到結果、滑鼠在浮窗上活動時呼叫。
+/// 重置閒置計時：收到結果、滑鼠在浮窗上活動時呼叫。翻譯中的活動不重設（見 `idle_delay_ms`）。
 pub fn touch_idle(app: &AppHandle) {
+    arm_idle(app, true);
+}
+
+/// 閒置多久後關窗（純邏輯，issues #31）：翻譯中只用安全上限，滑鼠活動也不提早開始倒數（回 None = 維持現有計時）；
+/// 結果／錯誤出來後才用使用者設定的秒數。
+fn idle_delay_ms(loading: bool, from_activity: bool, idle_ms: u64) -> Option<u64> {
+    match (loading, from_activity) {
+        (true, true) => None,
+        (true, false) => Some(LOADING_MAX_MS),
+        (false, _) => Some(idle_ms),
+    }
+}
+
+fn arm_idle(app: &AppHandle, from_activity: bool) {
     let state = app.state::<GlanceState>();
-    let generation = state.idle_generation.fetch_add(1, Ordering::SeqCst) + 1;
     let idle_ms = app
         .state::<SettingsState>()
         .snapshot()
         .idle_close_ms;
+    let Some(delay_ms) = idle_delay_ms(state.loading.load(Ordering::SeqCst), from_activity, idle_ms) else {
+        return;
+    };
+    let generation = state.idle_generation.fetch_add(1, Ordering::SeqCst) + 1;
     let app2 = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(idle_ms));
+        std::thread::sleep(Duration::from_millis(delay_ms));
         let state = app2.state::<GlanceState>();
         if state.idle_generation.load(Ordering::SeqCst) == generation
             && state.visible.load(Ordering::SeqCst)
         {
+            if state.loading.load(Ordering::SeqCst) {
+                log::warn!("glance still loading after {}s safety limit", delay_ms / 1000);
+            }
             hide(&app2, "idle");
         }
     });
@@ -284,4 +313,20 @@ fn monitor_containing(app: &AppHandle, x: f64, y: f64) -> Option<tauri::Monitor>
         }
     }
     app.primary_monitor().ok().flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loading_pauses_idle_but_keeps_a_safety_limit() {
+        // 開窗顯示「翻譯中」：不用 15 秒，只用安全上限。
+        assert_eq!(idle_delay_ms(true, false, 15_000), Some(LOADING_MAX_MS));
+        // 翻譯中滑鼠移動：維持現有計時，不提早開始 15 秒倒數。
+        assert_eq!(idle_delay_ms(true, true, 15_000), None);
+        // 結果／錯誤出來、或之後的滑鼠活動：照使用者設定。
+        assert_eq!(idle_delay_ms(false, true, 15_000), Some(15_000));
+        assert_eq!(idle_delay_ms(false, false, 6_000), Some(6_000));
+    }
 }
