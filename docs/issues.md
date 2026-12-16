@@ -283,7 +283,8 @@
   - ③ `windows/glance.rs`：顯示「翻譯中」時閒置計時只設 60 秒安全上限（`LOADING_MAX_MS`），翻譯中滑鼠活動不重設；結果／錯誤送出後（`pipeline.rs` `set_loading(false)`）才照設定秒數倒數。判斷抽成 `idle_delay_ms`（有測試）。Esc、點外面不變。
   - ① 雲端優先 MT 整個請求上限 10 → 5 秒（`providers::mt_request_timeout`）；連線上限仍 3 秒；本機優先維持 5／10 秒。
   - ② 跟 #32 一起修：快速模式「不支援」標記 5 分鐘後過期。
-- **狀態**：已修，待實機驗證
+  - 後續：雲端優先上限再降到 3 秒（#33）。
+- **狀態**：已修（Kim 2026-12-16 實測：翻譯中不會被關、斷網英翻繁中變快、Workbench 預覽正常；review-bridge 20.B）
 
 ### 32. 本機優先時，Workbench 英翻繁中不再出「Apple 翻譯 · 預覽」
 - **症狀**：驗收第 5 項：切回「本機優先」後，Workbench 打兩三個英文字，停頓 0.4 秒沒有「Apple 翻譯 · 預覽」，約 1.5 秒後直接出「Apple AI」。開著 Workbench 改設定、或改完重開 Workbench 都一樣。
@@ -293,26 +294,23 @@
   - 推測：快速模式在離線或剛升級 27.3 時回 not_installed（可能是快速模式資源要另外下載）。12-14 在 27.2.1 上 en→繁中快速模式成功數十次；12-16 這次是 27.3 上第一次呼叫，當時正好沒有網路。
   - 分辨方法（Kim 實測）：Wi-Fi 開著，重開 Sumi，本機優先，在 Workbench 打幾個英文字。如果出現預覽，log 會有 `preview: lowLatency ok`，就是「離線那次被記住」。如果連網時仍是 `preview: lowLatency failed: not_installed`，就是 27.3 的快速模式本身不能用，要到「系統設定 › 一般 › 語言與地區 › 翻譯語言」查看。
 - **修法**（Kim 2026-12-16 拍板）：`LowLatencyUnsupported` 改記到期時間，所有錯誤（not_installed、unsupported…）一律 **5 分鐘後過期**（`LOW_LATENCY_UNSUPPORTED_TTL`；逾時照舊不記）。不分錯誤種類：真的不支援的語言對每 5 分鐘只多試一次（約 5 ms），換來不必判斷哪些錯誤是暫時的。預覽因標記跳過時寫 `preview skipped: lowLatency marked unsupported for en->zh-TW (expires in Ns)`；記下標記的 log 改為 `uses highFidelity for the next 300s`。過期判斷用可注入時間測試。
-- **狀態**：已修，待實機驗證
+- **狀態**：已修（Kim 2026-12-16 實測：連網本機優先 Workbench 預覽每次約 0.04 秒，隨後換成 Apple AI。這次斷網沒觸發 not_installed，5 分鐘過期靠單元測試把關）
 
 ### 33. 雲端優先關 Wi-Fi，中翻英退回本機仍要 21 秒
 - **症狀**：#31 修好後實測（Kim 2026-12-16，`aef6f6f`，macOS 27.3）：英翻繁中退回本機約 4–6 秒，但 300 字中翻英要 21.0 秒（sumi.log 3711–3716）。
-- **根因**（21 秒拆解已確認；Apple AI 變慢的原因是懷疑）：
+- **根因**（21 秒拆解已確認；Apple AI 變慢的原因是懷疑：系統 AI 功能搶算力）：
   - 三段**依序**執行：① Google 等滿 5.0 秒才回 network（3711→3712，雲端優先上限 `providers/mod.rs:272`，同 #31①）。② Apple AI 逾時 10.5 秒（3714）：上限＝6 秒＋每字 15 ms＝300 字 10.5 秒（`router.rs:411`）。同時跑的比對參照（快速模式）已經成功，只是 Apple AI 失敗時不寫它的耗時。③ 再跑一次 Apple 翻譯完整模式 5.4 秒才顯示（3715，`router.rs:660`）。
   - 為什麼要等第 ③ 段：Apple AI 失敗或被換掉時，設計上顯示完整模式（`router.rs:660`）。手上的快速模式譯文只在完整模式也失敗時才用，因為 12-14 判定中翻英快速模式會造字錯譯（`router.rs:510`、`:733`）。這是設計，不是 zh→en 被標成不支援快速模式（這段期間沒有標記 log）。英翻繁中沒有這段，因為 Apple AI 成功了。
   - Apple AI 中→英歷史（只算約 300 字，n=9）：2.6／4.8／5.0／5.3／5.4／5.7／6.2／**10.0**／**≥10.5（逾時）** 秒，中位數 5.4 秒。最慢的兩筆都在 12-16 17:21–17:25（台灣時間），前一筆是本機優先、有網路（3614），所以**和 Wi-Fi 無關**。
   - 懷疑：系統自己的 Apple Intelligence 功能同時在用模型。系統 log 顯示，兩次慢的期間，同一個推論服務都在跑系統的 `proofreading_review`（3B）與 `open_ended_extract`（300M）。同日 16:26（台灣時間）兩次正常（4.8、5.4 秒）時沒有其他功能。Apple 翻譯完整模式在 27.3 也是同一個 3B 模型（`instruct_3b.machine_translation`），所以第 ③ 段也受影響（依 400 字 4.3–4.7 秒推估，300 字平常約 3.5 秒，這次 5.4 秒）。另外 Apple AI 逾時後 Swift 端不會取消生成（`AppleBridge.swift:281`），可能和第 ③ 段搶算力（未證實）。
   - 預熱和這次無關：雲端優先不預熱（`router.rs:386`）；本機優先只預熱我的語言 zh-TW（log 174 次全是 zh-TW），所以中→英一直沒預熱。但 16:26 沒預熱也只花 4.8–5.7 秒。
   - 附帶發現：`fm_max_chars` 註解說 300 字上限是「15 秒逾時 ÷ 2.5」（`router.rs:711`），但 300 字實際逾時是 10.5 秒，餘裕只有中位數的約 1.9 倍。
-- **修法**：建議（待 Kim 決定），預估以這次情況（Google 5 秒＋模型被系統功能拖慢）計算：
-  - A. Apple AI 失敗時直接顯示手上的快速模式譯文（標「Apple 翻譯」），不再跑完整模式 → 約 15.5 秒；代價：中翻英快速模式品質較差（12-14 的判定）。
-  - B. 中→英退回本機時跳過 Apple AI，直接跑完整模式 → 約 8.5–10.5 秒；代價：退回時拿不到 Apple AI 譯文。兩者其實是同一個 3B 模型，品質差異要再比。
-  - C. 退回本機時把 Apple AI 逾時縮短到約 6 秒（已經用掉 5 秒），失敗再照現在跑完整模式 → 約 14.5–16.5 秒；代價：9 筆裡有 2 筆會在 6 秒以上被砍。
-  - D. 先顯示快速模式（約 0.5 秒），Apple AI 或完整模式在背景跑完再替換（像 Workbench 預覽） → 約 5.5 秒先有字；代價：Glance 要支援替換，譯文會在使用者眼前變。
-  - E. 雲端優先不必等滿 5 秒：Google 1–1.5 秒沒回就先開始跑本機（兩邊誰先好用誰） → 搭 B 約 5–7 秒；代價：有網路但 Google 慢時多耗電。
-  - F. Apple AI 逾時後取消 Swift 生成 → 第 ③ 段約省 2 秒（未證實）。
-  - 不建議只加 en 預熱：沒預熱也只花 5 秒，解決不了被系統功能拖慢。
-- **狀態**：待決定
+- **修法**（Kim 2026-12-16 拍板，review-bridge 20）：
+  - 方案 B：只在雲端失敗退回本機時（`cloud_fallback_blocking`），中／日／韓 → 拉丁語系（`cjk_to_latin`）跳過 Apple AI，直接跑 Apple 翻譯完整模式（highFidelity，不用會造字的快速模式）。判斷抽成 `router::fallback_skips_fm`（有測試）；Apple 翻譯不能用（缺語言包）時照原流程讓 Apple AI（未經比對）兜底。跳過時寫 log `cloud-first fallback: zh->en skips apple-fm (cjk to latin); apple-translation highFidelity`。本機優先不變。代價：斷網中翻英來源是「Apple 翻譯」。
+  - 雲端優先 Google 整體上限 5 → 3 秒（`mt_request_timeout`；連線上限維持 3 秒）。預估斷網中翻英 300 字約 6.5–8.5 秒。
+  - 一起做（review-bridge 19 備註）：確定退回本機時，Glance 載入中就顯示「連不上 Google，改用本機翻譯中…」（`glance://loading-note`）。
+  - 不選：A／D（中翻英快速模式會造字，D 還會讓譯文在眼前被換掉）、C（最壞仍 14.5–16.5 秒，約 2/9 正常翻譯會被腰斬）。暫不做：E（Google 慢就先跑本機）等試過 B 再決定；F（逾時取消 Swift 生成）選 B 後非必要。
+- **狀態**：已修，待實機驗證
 
 ## 已知取捨與排查線索（非缺陷 · 對應 audit L2/L3）
 
