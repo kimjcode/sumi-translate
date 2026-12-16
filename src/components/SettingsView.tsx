@@ -498,6 +498,10 @@ function SettingsForm() {
             }}
           />
         </div>
+        {/* 資安審查 M3 方案 ⑤：⌘↩ 只聽不攔，會穿透到前景 App */}
+        <p className="field-hint">
+          浮窗出現時按 ⌘↩ 可展開到工作台。Sumi 只聽不攔，原本的 App 也會收到同一個 ⌘↩：游標停在郵件或聊天輸入框時可能把訊息送出，這時請改點浮窗上的「展開」。
+        </p>
       </section>
 
       <footer className="settings-footer">
