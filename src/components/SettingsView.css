@@ -263,6 +263,11 @@ button.secondary:hover {
   gap: 8px;
 }
 
+.notice.ok {
+  background: var(--ok-bg);
+  border-color: var(--ok);
+}
+
 .notice p {
   margin: 0;
   font-size: 13px;

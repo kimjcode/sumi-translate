@@ -14,19 +14,14 @@ pub use router::live_eval;
 use env_logger::Env;
 use tauri::{AppHandle, Emitter, Manager};
 
-/// 前端輪詢用：輸入監控權限與背景監聽狀態。
-/// - `denied`：還沒授權輸入監控
-/// - `pending`：權限已給，但監聽還沒收到其他 App 的按鍵（可能要重開 Sumi 才生效）
-/// - `ready`：監聽確實收得到按鍵
+/// 前端輪詢用：輸入監控權限與背景監聽狀態（四種狀態見 `monitor::permission::status`）。
 #[tauri::command]
 fn permission_status() -> &'static str {
-    if !monitor::permission::is_granted() {
-        "denied"
-    } else if monitor::keyboard_events_seen() {
-        "ready"
-    } else {
-        "pending"
-    }
+    monitor::permission::status(
+        monitor::permission::is_granted(),
+        monitor::permission::granted_at_launch(),
+        monitor::keyboard_events_seen(),
+    )
 }
 
 /// 要求輸入監控權限並打開「輸入監控」設定頁（在 App 自己的說明之後呼叫）。
@@ -45,7 +40,7 @@ fn open_permission_settings() {
     monitor::permission::open_settings_pane();
 }
 
-/// 設定頁「重新啟動 Sumi」（pending，或 onboarding 按過「啟用權限」／展開疑難排解時顯示）：
+/// 設定頁「重新啟動 Sumi」（needs_restart，或 onboarding 按過「啟用權限」／展開疑難排解時顯示）：
 /// macOS 授權輸入監控後要重開才收得到按鍵（同一程序內授權狀態可能不更新），
 /// 使用者若在系統提示按了「稍後」，從這裡重開。
 #[tauri::command]
@@ -203,6 +198,8 @@ pub fn run() {
             workbench::gemini_define,
         ])
         .setup(|app| {
+            // 先記下啟動當下的授權狀態：設定頁靠它分辨「要重開」和「已重開、只是還沒按鍵」。
+            monitor::permission::record_launch_state();
             let handle = app.handle().clone();
             let loaded = settings::load(&handle);
             app.manage(settings::SettingsState::new(loaded));

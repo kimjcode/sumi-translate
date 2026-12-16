@@ -102,8 +102,10 @@ export type GlanceState =
   | { kind: "secret" }
   | { kind: "error"; message: string };
 
-// 輸入監控：denied＝未授權；pending＝已授權但監聽還沒收到其他 App 的按鍵（可能要重開 Sumi）；ready＝已生效。
-export type PermissionStatus = "denied" | "pending" | "ready";
+// 輸入監控（後端 `monitor::permission::status`）：denied＝未授權；
+// needs_restart＝執行中才授權、還沒收到其他 App 的按鍵（要重開 Sumi）；
+// waiting_first_key＝啟動時就有權限、只是還沒收到按鍵（已就緒）；ready＝收到過按鍵。
+export type PermissionStatus = "denied" | "needs_restart" | "waiting_first_key" | "ready";
 
 export const GLANCE_STATE_EVENT = "glance://state";
 export const GLANCE_WILL_HIDE_EVENT = "glance://will-hide";

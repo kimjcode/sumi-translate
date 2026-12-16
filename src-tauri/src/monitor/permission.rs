@@ -4,6 +4,7 @@
 //! 不需要 Accessibility（27.3 起改名「覆蓋系統與 App 防護」，等於整機控制權）。
 
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 // core-graphics 0.25 沒有綁這兩個函式；比照 mod.rs 的 CGEventTapEnable 直接宣告，不新增任何 crate。
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -32,5 +33,63 @@ pub fn open_settings_pane() {
         .spawn();
     if let Err(e) = result {
         log::error!("failed to open Input Monitoring settings pane: {e}");
+    }
+}
+
+/// 程序啟動當下 preflight 是否已授權（`record_launch_state` 設一次）。
+/// 用來分辨「執行中才授權、還沒重開」和「已重開、只是還沒按鍵」。
+static GRANTED_AT_LAUNCH: AtomicBool = AtomicBool::new(false);
+
+/// 在 setup 早期呼叫一次，記下啟動當下的授權狀態。
+pub fn record_launch_state() {
+    GRANTED_AT_LAUNCH.store(is_granted(), Ordering::Relaxed);
+}
+
+pub fn granted_at_launch() -> bool {
+    GRANTED_AT_LAUNCH.load(Ordering::Relaxed)
+}
+
+/// 設定頁顯示用的權限狀態（`permission_status` 指令回傳值）：
+/// - `denied`：還沒授權輸入監控
+/// - `needs_restart`：執行中才拿到權限（啟動時沒有）、還沒收到其他 App 的按鍵 → 要重開 Sumi 才生效
+/// - `waiting_first_key`：啟動時就有權限、只是還沒收到按鍵 → 已就緒，不需要重開
+/// - `ready`：監聽確實收到過按鍵
+pub fn status(granted_now: bool, granted_at_launch: bool, key_seen: bool) -> &'static str {
+    if !granted_now {
+        "denied"
+    } else if key_seen {
+        "ready"
+    } else if granted_at_launch {
+        "waiting_first_key"
+    } else {
+        "needs_restart"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::status;
+
+    #[test]
+    fn denied_when_not_granted_now() {
+        assert_eq!(status(false, false, false), "denied");
+        assert_eq!(status(false, true, false), "denied");
+        assert_eq!(status(false, true, true), "denied");
+    }
+
+    #[test]
+    fn ready_once_a_key_is_seen() {
+        assert_eq!(status(true, true, true), "ready");
+        assert_eq!(status(true, false, true), "ready");
+    }
+
+    #[test]
+    fn granted_during_run_needs_restart() {
+        assert_eq!(status(true, false, false), "needs_restart");
+    }
+
+    #[test]
+    fn granted_at_launch_only_waits_for_first_key() {
+        assert_eq!(status(true, true, false), "waiting_first_key");
     }
 }

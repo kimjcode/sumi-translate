@@ -11,6 +11,8 @@
   --accent: #c8442b;
   --accent-bg: #f6e7e2;
   --danger: #a32d2d;
+  --ok: #3f7a52;
+  --ok-bg: #e7f0e8;
 
   /* 字體 */
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
@@ -35,6 +37,8 @@
     --accent: #e0664b;
     --accent-bg: #3a201a;
     --danger: #e24b4a;
+    --ok: #6fae80;
+    --ok-bg: #1b2a1f;
   }
 }
 

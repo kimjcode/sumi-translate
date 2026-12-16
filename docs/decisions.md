@@ -9,9 +9,9 @@
 **決策（Kim 2026-12-16 拍板 A–D）：**
 - **A. 權限改用輸入監控**：守門改 `CGPreflightListenEventAccess`、要求改 `CGRequestListenEventAccess`（`extern "C"` 自行宣告，不新增 crate）。沒權限時 tap 仍會建立成功（遮罩含滑鼠事件，系統只移除鍵盤事件），所以**一律看 preflight，不看 tap 有沒有建起來**。
   - onboarding：「啟用權限」＝要求權限＋打開「系統設定 → 隱私權與安全性 → 輸入監控」（`Privacy_ListenEvent`），文案說明 27.3 起不一定跳框、要按＋加入 Sumi，以及 Sumi 只聽不攔、不記錄按鍵。
-  - 設定頁狀態三態（`permission_status`）：`denied` 未授權 → onboarding；`pending` 權限已給但監聽還沒收到其他 App 的按鍵 → 設定頁上方提醒「可能需要重開 Sumi」；`ready` 已生效。不在需要重開時誤報「已就緒」。
+  - 設定頁狀態（`permission_status`，2026-12-16 由三態改四態，見 issues #30 實測三）：`denied` 未授權 → onboarding；`needs_restart` 執行中才授權（啟動時 preflight 為 false）、監聽還沒收到其他 App 的按鍵 → 設定頁上方提醒要重開 Sumi＋按鈕；`waiting_first_key` 啟動時就有權限、只是還沒收到按鍵 → 綠色「已就緒」提示、不給重開按鈕；`ready` 收到過按鍵 → 不提示。不在需要重開時誤報「已就緒」，也不在已重開後一直叫人重開。
 - **B. M3（資安審查：⌘↩ 會一起送進前景 App）**：只聽不攔擋不下 ⌘↩，而會攔截的 tap 正是要避開的權限。Kim 平常用快速鍵展開，採**方案 ⑤：保留 ⌘↩，在介面（設定頁「觸發與浮窗」）與文件（README、PRD §3.2）加穿透提醒**。之後在設定頁提供展開快捷鍵選項（⌘↩／再按一次 ⌘C／僅按鈕），見 backlog。
-- **C. 授權後要不要重開**：Kim 2026-12-16 實測（macOS 27.3）確認**授權後一定要重開**（系統會自己跳「結束並重新打開／稍後」提示，按「稍後」就收不到按鍵）。拍板：設定頁只在 `pending` 時顯示「重新啟動 Sumi」按鈕（`AppHandle::restart()`，不新增 plugin），onboarding 提醒系統詢問時按「結束並重新打開」。
+- **C. 授權後要不要重開**：Kim 2026-12-16 實測（macOS 27.3）確認**授權後一定要重開**（系統會自己跳「結束並重新打開／稍後」提示，按「稍後」就收不到按鍵）。拍板：設定頁只在 `needs_restart`（原 `pending`）時顯示「重新啟動 Sumi」按鈕（`AppHandle::restart()`，不新增 plugin），onboarding 提醒系統詢問時按「結束並重新打開」。
 - **D. 紅線**：`CLAUDE.md` 新增「鍵盤監聽只能只聽不攔（ListenOnly），不得攔截或注入事件」。
 
 **取代：** D2 的 `AXIsProcessTrustedWithOptions` 與「免重啟」；D9、D10、D13 提到的「輔助使用授權」現在指輸入監控（ad-hoc 重打包後授權失效推測同樣存在，待實機確認）。

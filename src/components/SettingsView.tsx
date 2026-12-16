@@ -83,6 +83,7 @@ export default function SettingsView() {
       ) : (
         <>
           {showRestartButton(status) && <RestartNotice />}
+          {status === "waiting_first_key" && <ReadyNotice />}
           <SettingsForm />
         </>
       )}
@@ -90,7 +91,7 @@ export default function SettingsView() {
   );
 }
 
-// pending：已授權但還收不到按鍵。macOS 要重開 Sumi 才生效（使用者在系統提示按了「稍後」時會停在這裡）。
+// needs_restart：執行中才授權、還收不到按鍵。macOS 要重開 Sumi 才生效（使用者在系統提示按了「稍後」時會停在這裡）。
 function RestartNotice() {
   return (
     <div className="notice" role="status">
@@ -101,6 +102,15 @@ function RestartNotice() {
       <div className="notice-actions">
         <RestartButton className="primary" />
       </div>
+    </div>
+  );
+}
+
+// waiting_first_key：啟動時就有權限（已重開過），只是還沒收到按鍵——不需要重開，收到第一個按鍵就消失。
+function ReadyNotice() {
+  return (
+    <div className="notice ok" role="status">
+      <p>已就緒，到其他 App 雙擊 ⌘C 試試。</p>
     </div>
   );
 }

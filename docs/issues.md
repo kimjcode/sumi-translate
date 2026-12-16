@@ -269,6 +269,7 @@
   - M3（⌘↩ 會穿透到前景 App）：只聽不攔擋不下，Kim 拍板保留 ⌘↩＋設定頁與 README 加穿透提醒（方案 ⑤），快捷鍵選項記進 backlog。
   - 實測（Kim 2026-12-16，macOS 27.3）：授權後**一定要重開 Sumi** 才收得到其他 App 的按鍵。macOS 會自己跳提示「直到結束前無法監控鍵盤輸入」，有「結束並重新打開」與「稍後」；按「稍後」時 preflight 已回 true、listener 已啟動，但收不到按鍵（停在 pending）。因此設定頁在 pending 時加「重新啟動 Sumi」按鈕（`restart_app` → `AppHandle::restart()`），onboarding 提醒系統詢問時按「結束並重新打開」。
   - 實測二（Kim 2026-12-16，`f472474`）：① 停在 onboarding 沒有重開按鈕——系統詢問時按「稍後」，同一程序內 preflight 一直不轉 true（推測結果被快取），停在 denied，但按鈕只在 pending 出現、文案卻叫人按它 → onboarding 在按過「啟用權限」或展開「已經授權了，卻還停在這頁？」後也顯示按鈕（`showRestartButton(status, {requested, troubleOpen})`）。② 重開後設定頁仍顯示過時的 pending 提醒——main 視窗啟動時就建立（隱藏）並掛載設定頁，當下拿到 pending；後端已轉 ready，但顯示時畫面沒更新（推測隱藏期間 WebKit 暫停計時器、DOM focus 事件不可靠）→ `show_settings` 送 `settings://shown`，設定頁收到、取得焦點、變為可見時都立即重查並重排輪詢，未 ready 持續每秒輪詢（`shouldKeepPolling`）。
+  - 實測三（Kim 2026-12-16，`23f229f`）：按「重新啟動 Sumi」重開成功、log 權限 OK，設定頁仍顯示「要重新啟動 Sumi 才會生效」＋按鈕，再按也一樣，直到在其他 App 雙擊 ⌘C 才消失——pending 只看「有沒有收過按鍵」，分不出「授權後還沒重開」和「已重開、只是還沒按鍵」→ 啟動時記下 preflight（`GRANTED_AT_LAUNCH`），狀態改四種（`monitor::permission::status`，純函式有測試）：`denied`／`needs_restart`（執行中才授權、未收到按鍵 → 黃色提醒＋按鈕）／`waiting_first_key`（啟動時就有權限、未收到按鍵 → 綠色「已就緒，到其他 App 雙擊 ⌘C 試試。」，無按鈕）／`ready`（無提示）；輪詢到 ready。
 - **狀態**：已修，待實機驗證（「重新啟動 Sumi」按鈕重開後是否轉 ready；onboarding 按「稍後」後能否用按鈕重開；重開後從選單列開設定是否不再顯示過時提醒；重打包後授權是否同樣失效）
 
 ## 已知取捨與排查線索（非缺陷 · 對應 audit L2/L3）
