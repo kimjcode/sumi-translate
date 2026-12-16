@@ -8,6 +8,7 @@ import {
   keyHint,
   providerName,
 } from "./engineOrder";
+import { showRestartButton } from "./permission";
 import "./SettingsView.css";
 
 export default function SettingsView() {
@@ -56,18 +57,36 @@ export default function SettingsView() {
         <Onboarding recheck={recheck} checking={checking} />
       ) : (
         <>
-          {status === "pending" && (
-            <div className="notice" role="status">
-              <p>
-                已取得「輸入監控」權限，但 Sumi 還沒收到按鍵。請切到其他 App 隨便按一個鍵或雙擊 ⌘C 試試；
-                如果沒反應，請從選單列圖示選「結束 Sumi」，再重新打開。
-              </p>
-            </div>
-          )}
+          {showRestartButton(status) && <RestartNotice />}
           <SettingsForm />
         </>
       )}
     </main>
+  );
+}
+
+// pending：已授權但還收不到按鍵。macOS 要重開 Sumi 才生效（使用者在系統提示按了「稍後」時會停在這裡）。
+function RestartNotice() {
+  const [restarting, setRestarting] = useState(false);
+  return (
+    <div className="notice" role="status">
+      <p>
+        已取得「輸入監控」權限，但要重新啟動 Sumi 才會生效。重新啟動後 Sumi 會留在選單列，到其他 App
+        雙擊 ⌘C 試試。
+      </p>
+      <div className="notice-actions">
+        <button
+          className="primary"
+          disabled={restarting}
+          onClick={() => {
+            setRestarting(true);
+            api.restartApp();
+          }}
+        >
+          {restarting ? "重新啟動中…" : "重新啟動 Sumi"}
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -112,6 +131,9 @@ function Onboarding({
           <p className="onboarding-followup">
             macOS 27.3 起不一定會跳出詢問視窗。請在剛打開的「輸入監控」頁按＋加入 Sumi 並打開開關（需輸入密碼）。
             回到 Sumi 會自動偵測；沒反應就按「重新檢查」，仍不行請完全結束 Sumi 再重新打開。
+          </p>
+          <p className="onboarding-followup">
+            系統問你要不要「結束並重新打開」時，請按「結束並重新打開」；若按了「稍後」，可以在這裡按「重新啟動 Sumi」。
           </p>
           <div className="onboarding-actions">
             <button className="secondary" onClick={() => api.openPermissionSettings()}>

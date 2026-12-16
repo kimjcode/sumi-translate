@@ -45,6 +45,14 @@ fn open_permission_settings() {
     monitor::permission::open_settings_pane();
 }
 
+/// 設定頁「重新啟動 Sumi」（只在 pending 時顯示）：macOS 授權輸入監控後要重開才收得到按鍵，
+/// 使用者若在系統提示按了「稍後」，從這裡重開。
+#[tauri::command]
+fn restart_app(app: AppHandle) {
+    log::info!("restart requested from settings");
+    app.restart()
+}
+
 /// Glance 前端回報滑鼠活動 → 重置閒置計時。
 #[tauri::command]
 fn glance_activity(app: AppHandle) {
@@ -166,6 +174,7 @@ pub fn run() {
             permission_status,
             request_permission,
             open_permission_settings,
+            restart_app,
             glance_activity,
             hide_glance,
             pipeline::glance_use_apple,

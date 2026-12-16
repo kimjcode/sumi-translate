@@ -112,6 +112,7 @@ export const api = {
   permissionStatus: () => invoke<PermissionStatus>("permission_status"),
   requestPermission: () => invoke<void>("request_permission"),
   openPermissionSettings: () => invoke<void>("open_permission_settings"),
+  restartApp: () => invoke<void>("restart_app"),
   glanceActivity: () => invoke<void>("glance_activity"),
   getSettings: () => invoke<Settings>("get_settings"),
   setSettings: (settings: Settings) => invoke<void>("set_settings", { settings }),

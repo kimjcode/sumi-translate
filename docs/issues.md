@@ -267,7 +267,8 @@
   - 「啟用權限」＝要求權限＋打開「輸入監控」頁（`Privacy_ListenEvent`），文案說明 27.3 不一定跳框、要按＋加入 Sumi。
   - `permission_status` 三態（denied／pending／ready）：權限已給但監聽還沒收到其他 App 的按鍵時，設定頁提醒可能要重開 Sumi，不誤報已就緒。log 新增只記一次的 `first keyboard event received after listener start`（不含鍵碼）。
   - M3（⌘↩ 會穿透到前景 App）：只聽不攔擋不下，Kim 拍板保留 ⌘↩＋設定頁與 README 加穿透提醒（方案 ⑤），快捷鍵選項記進 backlog。
-- **狀態**：已修，待實機驗證（授權後不重開 vs 重開是否生效 → 決定要不要加「重新啟動 Sumi」按鈕；重打包後授權是否同樣失效）
+  - 實測（Kim 2026-12-16，macOS 27.3）：授權後**一定要重開 Sumi** 才收得到其他 App 的按鍵。macOS 會自己跳提示「直到結束前無法監控鍵盤輸入」，有「結束並重新打開」與「稍後」；按「稍後」時 preflight 已回 true、listener 已啟動，但收不到按鍵（停在 pending）。因此設定頁在 pending 時加「重新啟動 Sumi」按鈕（`restart_app` → `AppHandle::restart()`），onboarding 提醒系統詢問時按「結束並重新打開」。
+- **狀態**：已修，待實機驗證（「重新啟動 Sumi」按鈕重開後是否轉 ready；重打包後授權是否同樣失效）
 
 ## 已知取捨與排查線索（非缺陷 · 對應 audit L2/L3）
 

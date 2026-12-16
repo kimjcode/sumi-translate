@@ -163,3 +163,4 @@
   - 指令改名 `permission_status`（denied／pending／ready）、`request_permission`（要求＋開 `Privacy_ListenEvent`）、`open_permission_settings`；設定頁 pending 時提醒可能要重開 Sumi。
   - M3：一度取消 ⌘↩（`915f2fd`），Kim 更正後以 `5c17134` 還原；改在設定頁「觸發與浮窗」加穿透提醒，README 同步；快捷鍵選項記進 backlog。
   - `CLAUDE.md` 紅線加「鍵盤監聽只能只聽不攔」。`cargo test --lib` 205 綠、`tsc`＋`npm test` 75 綠。待 Kim 實機：授權後不重開 vs 重開（決定要不要「重新啟動 Sumi」按鈕）。
+- 2026-12-16：**授權後需重開 → 加「重新啟動 Sumi」按鈕（Kim 實測＋拍板，issues #30、D15-C）**：新指令 `restart_app`（`AppHandle::restart()`，自訂指令不需 capability）；設定頁只在 pending 顯示按鈕（`permission.ts` 的 `showRestartButton`，有測試）；onboarding 加「系統詢問時按『結束並重新打開』」。`cargo test --lib` 205 綠、`tsc`＋`npm test` 76 綠。待 Kim 實機按按鈕驗證。
