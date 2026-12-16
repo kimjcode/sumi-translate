@@ -134,7 +134,7 @@ pub enum LlmEvent {
 
 // ── Commands ───────────────────────────────────────────────────────────────
 
-/// 帶入內容、關 Glance、開 Workbench。前端按鈕與全域 ⌘↩ 共用此路徑。
+/// 帶入內容、關 Glance、開 Workbench。
 fn open_with(app: &AppHandle, input: WorkbenchInput) {
     *app.state::<WorkbenchState>()
         .input
@@ -158,22 +158,6 @@ pub fn open_workbench(
     engine: String,
 ) {
     open_with(&app, WorkbenchInput { original, translated, target_lang, origin, engine });
-}
-
-/// 全域 ⌘↩（在 event tap 中觸發，因浮窗拿不到鍵盤焦點）→ 用當下 Glance 內容展開。
-pub fn expand_from_glance(app: &AppHandle) {
-    if let Some(e) = glance::take_expandable(app) {
-        open_with(
-            app,
-            WorkbenchInput {
-                original: e.original,
-                translated: e.translated,
-                target_lang: e.target_lang,
-                origin: e.origin,
-                engine: e.engine,
-            },
-        );
-    }
 }
 
 /// 空白 ⌘CC（這次沒有新複製）→ 開全空 Workbench 讓使用者自己打字。

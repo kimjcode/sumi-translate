@@ -40,8 +40,6 @@ use double_press::{DoublePressDetector, Press};
 const KEYCODE_C: i64 = 8;
 /// kVK_Escape。浮窗永不取得鍵盤焦點，Esc 只能在全域監聽層處理。
 const KEYCODE_ESCAPE: i64 = 53;
-/// kVK_Return。⌘↩ 展開到 Workbench——同 Esc，浮窗收不到鍵盤事件，只能在這裡攔。
-const KEYCODE_RETURN: i64 = 36;
 
 /// tap 啟動後是否收到過「送往其他 App」的鍵盤事件。授權輸入監控後可能要重開 Sumi 才真的收得到，
 /// 光看權限查詢會誤判「已就緒」；設定頁用這個判斷監聽是否真的生效。
@@ -198,13 +196,6 @@ fn on_key_down(
         }
     } else if code == KEYCODE_ESCAPE && glance::is_visible(app) {
         glance::hide(app, "esc");
-    } else if code == KEYCODE_RETURN
-        && event.get_flags().contains(CGEventFlags::CGEventFlagCommand)
-        && glance::is_visible(app)
-    {
-        // ⌘↩：展開到 Workbench。只在 Glance 顯示時生效，不影響系統其他 ⌘↩。
-        log::info!("Cmd+Return on Glance → expand to Workbench");
-        crate::workbench::expand_from_glance(app);
     }
 }
 

@@ -44,9 +44,18 @@ describe("expandPayload", () => {
     ).toEqual({ original: "Hello", translated: "", targetLang: "zh-TW", origin: null, engine: "" });
   });
 
-  it("機密、錯誤卡片沒有原文可帶", () => {
+  it("翻譯失敗也能展開：帶原文、譯文空白（Workbench 重翻）", () => {
+    expect(expandPayload({ kind: "error", message: "x", original: "Hello", target_lang: "zh-TW" })).toEqual({
+      original: "Hello",
+      translated: "",
+      targetLang: "zh-TW",
+      origin: null,
+      engine: "",
+    });
+  });
+
+  it("機密卡片沒有原文可帶", () => {
     expect(expandPayload({ kind: "secret" })).toBeNull();
-    expect(expandPayload({ kind: "error", message: "x" })).toBeNull();
     expect(expandPayload(null)).toBeNull();
   });
 });

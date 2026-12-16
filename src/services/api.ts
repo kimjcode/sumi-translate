@@ -100,7 +100,8 @@ export type GlanceState =
       fallback_notice: string | null;
     }
   | { kind: "secret" }
-  | { kind: "error"; message: string };
+  // 失敗卡片也帶原文與目標語言，給「展開」按鈕用（實機驗收 7.4）。
+  | { kind: "error"; message: string; original: string; target_lang: string };
 
 // 輸入監控：denied＝未授權；pending＝已授權但監聽還沒收到其他 App 的按鍵（可能要重開 Sumi）；ready＝已生效。
 export type PermissionStatus = "denied" | "pending" | "ready";
