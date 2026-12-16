@@ -4,13 +4,14 @@ import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import {
   api,
   GlanceState,
+  GLANCE_LOADING_NOTE_EVENT,
   GLANCE_STATE_EVENT,
   GLANCE_WILL_HIDE_EVENT,
   langShortLabel,
 } from "../services/api";
 import { canUseApple, originLabel, packHint } from "./origin";
 import { expandPayload } from "./expand";
-import { loadingHint, SLOW_HINT_MS } from "./loading";
+import { applyLoadingNote, loadingHint, SLOW_HINT_MS } from "./loading";
 import { truncationNote } from "../components/truncation";
 import "./GlanceCard.css";
 
@@ -77,9 +78,14 @@ export default function GlanceCard() {
       setStateSeq((n) => n + 1);
     });
     const unlistenHide = listen(GLANCE_WILL_HIDE_EVENT, () => setHiding(true));
+    // 只換載入畫面的文字：不 +1 狀態序號（不重播淡入、不重設計時）。
+    const unlistenNote = listen<{ message: string }>(GLANCE_LOADING_NOTE_EVENT, (event) =>
+      setState((s) => applyLoadingNote(s, event.payload.message)),
+    );
     return () => {
       unlistenState.then((fn) => fn());
       unlistenHide.then((fn) => fn());
+      unlistenNote.then((fn) => fn());
     };
   }, []);
 
@@ -185,7 +191,7 @@ function GlanceContent({
       </p>
       <div className="hairline" />
       {state.kind === "loading" ? (
-        <GlanceLoading />
+        <GlanceLoading note={state.note} />
       ) : (
         <p className="glance-translated" lang={state.target_lang}>
           {state.translated}
@@ -227,7 +233,8 @@ function GlanceContent({
 }
 
 // 翻譯中：筆鋒游標；等滿 3 秒在旁邊加提示（10.3.3）。內容隨每次新狀態重新掛載，計時跟著重來。
-function GlanceLoading() {
+// 有狀態文字（雲端優先改用本機翻譯中）時改顯示它。
+function GlanceLoading({ note }: { note?: string }) {
   const [hint, setHint] = useState<string | null>(null);
   useEffect(() => {
     const t = setTimeout(() => setHint(loadingHint(SLOW_HINT_MS)), SLOW_HINT_MS);
@@ -236,7 +243,7 @@ function GlanceLoading() {
   return (
     <div className="glance-loading">
       <span className="brush-cursor" aria-label="翻譯中" />
-      {hint && <span className="glance-hint">{hint}</span>}
+      {(note ?? hint) && <span className="glance-hint">{note ?? hint}</span>}
     </div>
   );
 }

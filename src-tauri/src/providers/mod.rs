@@ -176,6 +176,12 @@ impl ProviderError {
         }
     }
 
+    /// 雲端優先、MT 失敗、本機翻譯還在跑時，Glance 載入中的狀態文字（Kim 2026-12-16，review-bridge 20）。
+    /// 原因分類與用詞沿用 `cloud_fallback_notice`，結果出來後改顯示那句。
+    pub fn cloud_fallback_progress(&self, name: &str) -> String {
+        format!("{}，改用本機翻譯中…", self.cloud_cause(name).0)
+    }
+
     /// 雲端優先、MT（self）失敗、退回本機也失敗時的訊息：以雲端原因為主，本機原因接在後面（10.2.3）。
     /// 本機是因為長文上限不翻（#24）時合併成一句，例如「連不上 Google，本機一次最多翻 500 字 — 請檢查網路或分段處理」。
     pub fn cloud_then_local_message(&self, name: &str, local: &ProviderError, local_message: &str) -> String {
@@ -474,6 +480,16 @@ mod tests {
         assert_eq!(ProviderError::Parse("x".into()).cloud_fallback_notice("Google"), "Google 暫時無法使用，已改用本機翻譯");
         // 不露原始錯誤與 HTTP code
         let m = api(400, "Invalid Value").cloud_fallback_notice("Google");
+        assert!(!m.contains("400") && !m.contains("Invalid"));
+    }
+
+    #[test]
+    fn cloud_fallback_progress_uses_the_same_causes() {
+        assert_eq!(ProviderError::Network("offline".into()).cloud_fallback_progress("Google"), "連不上 Google，改用本機翻譯中…");
+        assert_eq!(api(401, "x").cloud_fallback_progress("Google"), "Google API key 無效，改用本機翻譯中…");
+        assert_eq!(api(503, "x").cloud_fallback_progress("Google"), "Google 服務暫時無法使用，改用本機翻譯中…");
+        let m = api(400, "Invalid Value").cloud_fallback_progress("Google");
+        assert_eq!(m, "Google 暫時無法使用，改用本機翻譯中…");
         assert!(!m.contains("400") && !m.contains("Invalid"));
     }
 

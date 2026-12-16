@@ -977,6 +977,21 @@ pub async fn translate_routed(
     client: &reqwest::Client,
     text: &str,
 ) -> Result<Routed, RouteError> {
+    translate_routed_notify(settings, pref, provider, api_key, client, text, |_| {}).await
+}
+
+/// 同 `translate_routed`；雲端優先 MT 失敗、確定要跑本機引擎的那一刻呼叫 `on_fallback(狀態文字)`
+/// （例如「連不上 Google，改用本機翻譯中…」，見 `ProviderError::cloud_fallback_progress`），
+/// 讓 Glance 在載入中就換成退回狀態（Kim 2026-12-16，review-bridge 20）。其他路徑不會呼叫。
+pub async fn translate_routed_notify(
+    settings: &Settings,
+    pref: EnginePref,
+    provider: Provider,
+    api_key: Option<&str>,
+    client: &reqwest::Client,
+    text: &str,
+    on_fallback: impl FnOnce(String) + Send + 'static,
+) -> Result<Routed, RouteError> {
     let pref = pref.with_key(api_key.is_some());
     let src = detect_source(text);
     let tgt = resolve_direction(settings, &src);
@@ -994,7 +1009,7 @@ pub async fn translate_routed(
             Err(attempt) => Err(attempt),
         };
         let (s, t, x) = (src, tgt, text.to_string());
-        return tauri::async_runtime::spawn_blocking(move || cloud_first_outcome(&SystemApple, &s, &t, &x, mt))
+        return tauri::async_runtime::spawn_blocking(move || cloud_first_outcome(&SystemApple, &s, &t, &x, mt, on_fallback))
             .await
             .unwrap_or_else(|_| Err(RouteError::new(Engine::AppleTranslation, ProviderError::Unavailable("join"))));
     }
@@ -1049,24 +1064,27 @@ pub async fn translate_routed(
 
 /// 雲端優先拿到 MT 結果之後（純邏輯＋注入的 Apple 後端，可單測）：成功就用，本機引擎一個都不跑；
 /// 失敗就退回本機（`cloud_fallback_blocking`），成功的結果帶退回提示（Q3／Q4）。
+/// 確定要跑本機引擎時先呼叫 `on_fallback(載入中狀態文字)`（同語言、超過本機長文上限直接回錯誤，不呼叫）。
 fn cloud_first_outcome(
     backend: &(impl AppleBackend + Sync),
     src: &str,
     tgt: &str,
     text: &str,
     mt: Result<Routed, Attempt>,
+    on_fallback: impl FnOnce(String),
 ) -> Result<Routed, RouteError> {
     let mt_failure = match mt {
         Ok(routed) => return Ok(routed),
         Err(attempt) => attempt,
     };
     let notice = mt_failure.error.cloud_fallback_notice(mt_failure.engine.display_name());
+    let progress = mt_failure.error.cloud_fallback_progress(mt_failure.engine.display_name());
     log::warn!(
         "cloud-first: {} failed ({}); falling back to local engines",
         mt_failure.engine.code(),
         mt_failure.error.log_code()
     );
-    cloud_fallback_blocking(backend, src, tgt, text, mt_failure)
+    cloud_fallback_blocking(backend, src, tgt, text, mt_failure, || on_fallback(progress))
         .map(|hit| Routed { fallback_notice: Some(notice), ..routed_from(hit, src.to_string(), tgt.to_string()) })
 }
 
@@ -1082,6 +1100,7 @@ fn cloud_fallback_blocking(
     tgt: &str,
     text: &str,
     mt_failure: Attempt,
+    on_local_start: impl FnOnce(),
 ) -> Result<Hit, RouteError> {
     let cloud = RouteError::new(mt_failure.engine, mt_failure.error);
     if let Some(e) = same_language_error(EnginePref::LocalFirst, src, tgt, false) {
@@ -1090,6 +1109,7 @@ fn cloud_fallback_blocking(
     if length_route(EnginePref::LocalFirst, src, tgt, text.chars().count(), false) == LengthRoute::TooLong {
         return Err(RouteError { local: Some(Box::new(too_long_error(false))), ..cloud });
     }
+    on_local_start();
     let mut attempts = Vec::new();
     let at_ready = backend.ready(Engine::AppleTranslation, src, tgt);
     let hit = if fallback_skips_fm(src, tgt, &at_ready) {
@@ -2383,6 +2403,11 @@ mod tests {
         }
     }
 
+    /// 不關心載入中狀態文字的測試用。
+    fn outcome(f: &Fake, src: &str, tgt: &str, text: &str, mt: Result<Routed, Attempt>) -> Result<Routed, RouteError> {
+        cloud_first_outcome(f, src, tgt, text, mt, |_| {})
+    }
+
     fn mt_failed(error: ProviderError) -> Result<Routed, Attempt> {
         Err(att(Engine::Mt(Provider::Google), error, true))
     }
@@ -2394,7 +2419,7 @@ mod tests {
     #[test]
     fn cloud_first_success_never_touches_local_engines() {
         let f = fake(OK, OK);
-        let r = cloud_first_outcome(&f, "en", "zh-TW", "hello", Ok(mt_ok())).ok().unwrap();
+        let r = outcome(&f, "en", "zh-TW", "hello", Ok(mt_ok())).ok().unwrap();
         assert_eq!((r.origin, r.text.as_str(), r.fallback_notice), (Origin::Mt, "雲端譯文", None));
         assert!(f.ran.lock().unwrap().is_empty(), "MT 成功就不跑本機");
     }
@@ -2415,7 +2440,7 @@ mod tests {
         for (error, notice) in cases {
             let f = fake(OK, OK);
             let code = error.log_code();
-            let r = cloud_first_outcome(&f, "en", "zh-TW", "hello", mt_failed(error)).ok().unwrap_or_else(|| panic!("{code}"));
+            let r = outcome(&f, "en", "zh-TW", "hello", mt_failed(error)).ok().unwrap_or_else(|| panic!("{code}"));
             assert_eq!(r.origin, Origin::Ai, "{code}：本機完整流程（AI＋比對）");
             assert_eq!(r.fallback_notice.as_deref(), Some(notice), "{code}");
         }
@@ -2425,7 +2450,7 @@ mod tests {
     fn cloud_first_fallback_keeps_the_injection_guard() {
         // 退回本機時照常「同時翻＋事後比對」：被注入的 AI 譯文照樣換成 Apple 翻譯
         let f = with_ll(fake((Ok(()), Ok(HIJACK)), (Ok(()), Ok(HF))), Ok("市議會在星期二開會，討論新的自行車道。幾位居民發言支持這項計畫。"));
-        let r = cloud_first_outcome(&f, "en", "zh-TW", SRC, mt_failed(ProviderError::Network("x".into()))).ok().unwrap();
+        let r = outcome(&f, "en", "zh-TW", SRC, mt_failed(ProviderError::Network("x".into()))).ok().unwrap();
         assert_eq!((r.origin, r.text.as_str()), (Origin::Apple, HF));
         assert!(r.fallback_notice.is_some());
         assert!(f.engines().contains(&Engine::AppleFm) && f.at_runs().contains(&Strategy::LowLatency), "同時翻");
@@ -2435,7 +2460,7 @@ mod tests {
     fn cloud_first_fallback_without_reference_is_marked_unverified() {
         // 缺語言包：沒有參照 → 「Apple AI（未經比對）」＋提示下載（當作沒有 key，不再讓給 MT）
         let f = fake(OK, (Err(ProviderError::NotInstalled), Ok("x")));
-        let r = cloud_first_outcome(&f, "en", "zh-TW", "hello", mt_failed(ProviderError::Network("x".into()))).ok().unwrap();
+        let r = outcome(&f, "en", "zh-TW", "hello", mt_failed(ProviderError::Network("x".into()))).ok().unwrap();
         assert_eq!((r.origin, r.pack_missing), (Origin::AiUnverified, true));
         assert_eq!(f.engines(), vec![Engine::AppleFm]);
     }
@@ -2445,7 +2470,7 @@ mod tests {
         // #24：中日韓→拉丁語系超過 500 字，雲端失敗也不送本機（系統翻譯佇列保護），回合併訊息
         let f = fake(OK, OK);
         let text = zh_long();
-        let e = cloud_first_outcome(&f, "zh", "en", &text, mt_failed(ProviderError::Network("x".into()))).err().unwrap();
+        let e = outcome(&f, "zh", "en", &text, mt_failed(ProviderError::Network("x".into()))).err().unwrap();
         assert!(f.ran.lock().unwrap().is_empty(), "不送任何本機引擎");
         assert!(e.is_too_long_for_local());
         assert_eq!(e.engine, Engine::Mt(Provider::Google), "以雲端錯誤為主");
@@ -2453,13 +2478,13 @@ mod tests {
         // 301–500 字照本機規則（highFidelity），不受影響
         let f = fake(OK, (Ok(()), Ok("Translated text here.")));
         let mid = "字".repeat(LOCAL_MAX_CJK_TO_LATIN);
-        let r = cloud_first_outcome(&f, "zh", "en", &mid, mt_failed(ProviderError::Network("x".into()))).ok().unwrap();
+        let r = outcome(&f, "zh", "en", &mid, mt_failed(ProviderError::Network("x".into()))).ok().unwrap();
         assert_eq!(r.origin, Origin::Apple);
         assert_eq!(f.at_runs(), vec![Strategy::HighFidelity]);
         // 長文翻繁中：退回本機照 #24 用快速模式
         let f = with_ll(fake(OK, (Ok(()), Ok("高品質"))), Ok("快速"));
         let long_en = "a".repeat(fm_max_chars("en", "zh-TW") + 1);
-        let r = cloud_first_outcome(&f, "en", "zh-TW", &long_en, mt_failed(ProviderError::Network("x".into()))).ok().unwrap();
+        let r = outcome(&f, "en", "zh-TW", &long_en, mt_failed(ProviderError::Network("x".into()))).ok().unwrap();
         assert_eq!(r.text, "快速");
     }
 
@@ -2481,7 +2506,7 @@ mod tests {
         // #33 方案 B：中翻英退回本機不跑 Apple AI，直接 Apple 翻譯完整模式（不用會造字的快速模式）
         for src in ["zh", "ja"] {
             let f = with_ll(fake(OK, (Ok(()), Ok("Translated text."))), Ok("ll"));
-            let r = cloud_first_outcome(&f, src, "en", "短句", mt_failed(ProviderError::Network("x".into()))).ok().unwrap();
+            let r = outcome(&f, src, "en", "短句", mt_failed(ProviderError::Network("x".into()))).ok().unwrap();
             assert_eq!((r.origin, r.text.as_str()), (Origin::Apple, "Translated text."), "{src}");
             assert_eq!(r.fallback_notice.as_deref(), Some("連不上 Google，已改用本機翻譯"));
             assert_eq!(f.engines(), vec![Engine::AppleTranslation], "{src}：不跑 Apple AI");
@@ -2489,24 +2514,47 @@ mod tests {
         }
         // 完整模式失敗：以雲端錯誤為主，接本機原因
         let f = fake(OK, (Ok(()), Err(ProviderError::Timeout)));
-        let e = cloud_first_outcome(&f, "zh", "en", "短句", mt_failed(ProviderError::Network("x".into()))).err().unwrap();
+        let e = outcome(&f, "zh", "en", "短句", mt_failed(ProviderError::Network("x".into()))).err().unwrap();
         assert_eq!(e.engine, Engine::Mt(Provider::Google));
         assert!(matches!(e.local.as_deref().map(|l| &l.error), Some(ProviderError::Timeout)));
         // 缺語言包：照原流程 → Apple AI（未經比對）
         let f = fake((Ok(()), Ok("Translated text.")), (Err(ProviderError::NotInstalled), Ok("x")));
-        let r = cloud_first_outcome(&f, "zh", "en", "短句", mt_failed(ProviderError::Network("x".into()))).ok().unwrap();
+        let r = outcome(&f, "zh", "en", "短句", mt_failed(ProviderError::Network("x".into()))).ok().unwrap();
         assert_eq!((r.origin, r.pack_missing), (Origin::AiUnverified, true));
         // 英翻繁中照舊：Apple AI＋比對
         let f = fake(OK, OK);
-        let r = cloud_first_outcome(&f, "en", "zh-TW", "hello", mt_failed(ProviderError::Network("x".into()))).ok().unwrap();
+        let r = outcome(&f, "en", "zh-TW", "hello", mt_failed(ProviderError::Network("x".into()))).ok().unwrap();
         assert_eq!(r.origin, Origin::Ai);
         assert!(f.engines().contains(&Engine::AppleFm));
     }
 
     #[test]
+    fn cloud_first_fallback_reports_progress_only_when_local_engines_run() {
+        let progress = |f: &Fake, src: &str, tgt: &str, text: &str, error: ProviderError| {
+            let seen = std::cell::RefCell::new(None);
+            let _ = cloud_first_outcome(f, src, tgt, text, mt_failed(error), |m| *seen.borrow_mut() = Some(m));
+            seen.into_inner()
+        };
+        // 退回本機：載入中先顯示退回狀態，用詞與結果下方的提示同一套
+        let f = fake(OK, OK);
+        assert_eq!(progress(&f, "en", "zh-TW", "hello", ProviderError::Network("x".into())).as_deref(), Some("連不上 Google，改用本機翻譯中…"));
+        let f = fake(OK, OK);
+        assert_eq!(progress(&f, "en", "zh-TW", "hello", api_err(403, "x")).as_deref(), Some("Google API key 無效，改用本機翻譯中…"));
+        // MT 成功、同語言、超過本機長文上限：不跑本機，不顯示
+        let f = fake(OK, OK);
+        let mut called = false;
+        let _ = cloud_first_outcome(&f, "en", "zh-TW", "hello", Ok(mt_ok()), |_| called = true);
+        assert!(!called);
+        let f = fake(OK, OK);
+        assert_eq!(progress(&f, "zh", "zh-TW", "今天開會", ProviderError::Network("x".into())), None);
+        let f = fake(OK, OK);
+        assert_eq!(progress(&f, "zh", "en", &zh_long(), ProviderError::Network("x".into())), None);
+    }
+
+    #[test]
     fn cloud_first_same_language_mt_failure_says_no_translation_needed() {
         let f = fake(OK, OK);
-        let e = cloud_first_outcome(&f, "zh", "zh-TW", "今天開會", mt_failed(ProviderError::Network("x".into()))).err().unwrap();
+        let e = outcome(&f, "zh", "zh-TW", "今天開會", mt_failed(ProviderError::Network("x".into()))).err().unwrap();
         assert_eq!(e.user_message(providers::Surface::Glance), "原文已經是繁體中文，不需要翻譯");
         assert!(f.ran.lock().unwrap().is_empty());
         // 有 key 的雲端優先：同語言照 D14 先交給 MT（繁簡轉換等）
@@ -2516,7 +2564,7 @@ mod tests {
     #[test]
     fn cloud_first_both_failing_reports_the_cloud_cause_first() {
         let f = fake((Err(ProviderError::Unavailable("apple_intelligence_off")), Ok("x")), (Err(ProviderError::NotInstalled), Ok("x")));
-        let e = cloud_first_outcome(&f, "en", "zh-TW", "hello", mt_failed(api_err(401, "x"))).err().unwrap();
+        let e = outcome(&f, "en", "zh-TW", "hello", mt_failed(api_err(401, "x"))).err().unwrap();
         assert_eq!(e.engine, Engine::Mt(Provider::Google));
         let m = e.user_message(providers::Surface::Glance);
         assert!(m.starts_with("Google API key 無效 — 請到設定檢查；本機也無法翻譯："), "{m}");

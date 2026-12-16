@@ -84,7 +84,15 @@ export type LlmEvent =
   | { kind: "error"; seq: number; message: string };
 
 export type GlanceState =
-  | { kind: "loading"; original: string; truncated: boolean; target_lang: string; provider: string }
+  | {
+      kind: "loading";
+      original: string;
+      truncated: boolean;
+      target_lang: string;
+      provider: string;
+      // 翻譯中的狀態文字（雲端優先 MT 失敗、改用本機翻譯中），由 GLANCE_LOADING_NOTE_EVENT 補上。
+      note?: string;
+    }
   | {
       kind: "result";
       original: string;
@@ -109,6 +117,8 @@ export type PermissionStatus = "denied" | "needs_restart" | "waiting_first_key" 
 
 export const GLANCE_STATE_EVENT = "glance://state";
 export const GLANCE_WILL_HIDE_EVENT = "glance://will-hide";
+// 後端 `pipeline::LOADING_NOTE_EVENT`：只換載入畫面的文字，不換狀態。
+export const GLANCE_LOADING_NOTE_EVENT = "glance://loading-note";
 // 後端每次顯示設定視窗時送出（lib.rs `SETTINGS_SHOWN_EVENT`），設定頁收到就重查權限狀態。
 export const SETTINGS_SHOWN_EVENT = "settings://shown";
 

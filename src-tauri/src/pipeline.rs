@@ -17,6 +17,9 @@ use crate::settings::{Settings, SettingsState};
 use crate::windows::glance::{self, Expandable};
 
 pub const STATE_EVENT: &str = "glance://state";
+/// 翻譯中的狀態文字（雲端優先 MT 失敗、改用本機翻譯中；review-bridge 20）。
+/// 只更新載入畫面的文字，不換狀態、不動 `set_loading` 與閒置計時。
+pub const LOADING_NOTE_EVENT: &str = "glance://loading-note";
 const CACHE_CAP: usize = 50;
 
 #[derive(Clone, Serialize)]
@@ -47,6 +50,11 @@ pub enum GlanceMsg {
     Error {
         message: String,
     },
+}
+
+#[derive(Clone, Serialize)]
+struct LoadingNote {
+    message: String,
 }
 
 pub struct PipelineState {
@@ -214,6 +222,9 @@ fn translate_and_show(app: &AppHandle, text: String, truncated: bool) {
     // 都不能用時 router 回「尚未設定 key」。
     let api_key = app.state::<SettingsState>().api_key(provider);
 
+    // 先作廢還在飛的舊請求，再顯示翻譯中：舊請求的結果／狀態文字不會蓋到這次的畫面。
+    let request_id = state.request_seq.fetch_add(1, Ordering::SeqCst) + 1;
+
     // 配對模式下實際目標要等偵測才知道；loading 標籤先用「我的語言」作暫顯（過場用）。
     let loading_target = match settings.lang_mode {
         router::LangMode::Fixed => settings.target_lang.clone(),
@@ -230,12 +241,22 @@ fn translate_and_show(app: &AppHandle, text: String, truncated: bool) {
         },
     );
 
-    let request_id = state.request_seq.fetch_add(1, Ordering::SeqCst) + 1;
     let client = if pref == router::EnginePref::CloudFirst { state.cloud_client.clone() } else { state.client.clone() };
     let app2 = app.clone();
+    let app3 = app.clone();
+    // 雲端優先 MT 失敗、改跑本機時：載入中就換成退回狀態（仍是翻譯中，不動閒置計時）。
+    let on_fallback = move |message: String| {
+        if app3.state::<PipelineState>().request_seq.load(Ordering::SeqCst) != request_id
+            || !glance::is_visible(&app3)
+        {
+            return;
+        }
+        let _ = app3.emit_to(glance::GLANCE_LABEL, LOADING_NOTE_EVENT, LoadingNote { message });
+    };
 
     tauri::async_runtime::spawn(async move {
-        let outcome = run_translation(&settings, pref, provider, &client, api_key.as_deref(), &text).await;
+        let outcome =
+            run_translation(&settings, pref, provider, &client, api_key.as_deref(), &text, on_fallback).await;
         let state = app2.state::<PipelineState>();
         if state.request_seq.load(Ordering::SeqCst) != request_id {
             return; // 已有更新的觸發，丟棄這筆結果
@@ -351,6 +372,7 @@ async fn run_translation(
     client: &reqwest::Client,
     api_key: Option<&str>,
     text: &str,
+    on_fallback: impl FnOnce(String) + Send + 'static,
 ) -> Result<Routed, String> {
     // 診斷用：記模式 / 字元數，不記內容（紅線）。引擎選擇的每一步由 router log。
     log::info!(
@@ -361,7 +383,7 @@ async fn run_translation(
         pref.code()
     );
     let started = Instant::now();
-    match router::translate_routed(settings, pref, provider, api_key, client, text).await {
+    match router::translate_routed_notify(settings, pref, provider, api_key, client, text, on_fallback).await {
         Ok(routed) => {
             // 紅線：只 log 統計值，不 log 內容。
             log::info!(
