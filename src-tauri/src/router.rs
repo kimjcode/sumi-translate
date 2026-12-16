@@ -1074,6 +1074,7 @@ fn cloud_first_outcome(
 /// Apple Translation 能比對就照常同時翻＋比對（注入防線完整），沒有參照才標「Apple AI（未經比對）」（Q4）。
 /// - 同語言：「原文已經是○○，不需要翻譯」（7.3 現行規則，沒有 key 時同一句）。
 /// - 中日韓→拉丁語系超過 500 字：照 #24 不送本機（系統翻譯佇列保護），回雲端＋本機的合併訊息。
+/// - 中日韓→拉丁語系（≤ 500 字）：跳過 Apple AI，直接 Apple 翻譯完整模式（#33，見 `fallback_skips_fm`）。
 /// - 本機也失敗：以雲端的錯誤為主，本機原因接在後面（10.2.3）。
 fn cloud_fallback_blocking(
     backend: &(impl AppleBackend + Sync),
@@ -1090,13 +1091,29 @@ fn cloud_fallback_blocking(
         return Err(RouteError { local: Some(Box::new(too_long_error(false))), ..cloud });
     }
     let mut attempts = Vec::new();
-    match apple_chain_blocking(backend, src, tgt, text, false, &mut attempts) {
-        Some(hit) => Ok(hit),
-        None => {
-            let local = pick_error(attempts).unwrap_or_else(apple_unavailable);
-            Err(RouteError { local: Some(Box::new(local)), ..cloud })
-        }
-    }
+    let at_ready = backend.ready(Engine::AppleTranslation, src, tgt);
+    let hit = if fallback_skips_fm(src, tgt, &at_ready) {
+        // 紅線：只記語言代號，不記內容。
+        log::info!("cloud-first fallback: {src}->{tgt} skips apple-fm (cjk to latin); apple-translation highFidelity");
+        try_engine(Engine::AppleTranslation, at_ready, &mut attempts, || {
+            backend.run_at(Strategy::HighFidelity, src, tgt, text)
+        })
+        .map(Hit::apple)
+    } else {
+        apple_chain_blocking(backend, src, tgt, text, false, &mut attempts)
+    };
+    hit.ok_or_else(|| {
+        let local = pick_error(attempts).unwrap_or_else(apple_unavailable);
+        RouteError { local: Some(Box::new(local)), ..cloud }
+    })
+}
+
+/// 雲端失敗退回本機時，中日韓→拉丁語系跳過 Apple AI、直接跑 Apple 翻譯完整模式（Kim 2026-12-16 方案 B，issues #33）：
+/// 前面已經等過雲端，Apple AI 中翻英常要 5 秒以上、被系統功能拖慢時會逾時再重跑完整模式（最壞約 21 秒）。
+/// 不用快速模式（中翻英會造字，12-14 判定）。Apple 翻譯不能用（例如缺語言包）時照原流程，
+/// 讓 Apple AI（未經比對）兜底。本機優先不受影響（前面沒有雲端等待）。
+fn fallback_skips_fm(src: &str, tgt: &str, at_ready: &Result<(), ProviderError>) -> bool {
+    cjk_to_latin(src, tgt) && at_ready.is_ok()
 }
 
 fn apple_unavailable() -> RouteError {
@@ -2444,6 +2461,46 @@ mod tests {
         let long_en = "a".repeat(fm_max_chars("en", "zh-TW") + 1);
         let r = cloud_first_outcome(&f, "en", "zh-TW", &long_en, mt_failed(ProviderError::Network("x".into()))).ok().unwrap();
         assert_eq!(r.text, "快速");
+    }
+
+    #[test]
+    fn fallback_skips_fm_only_for_cjk_to_latin_with_apple_translation() {
+        let ok = Ok(());
+        for (src, tgt) in [("zh", "en"), ("zh-Hant", "en"), ("ja", "en"), ("ko", "fr")] {
+            assert!(fallback_skips_fm(src, tgt, &ok), "{src}->{tgt}");
+        }
+        for (src, tgt) in [("en", "zh-TW"), ("ja", "zh-TW"), ("en", "fr"), ("fr", "en")] {
+            assert!(!fallback_skips_fm(src, tgt, &ok), "{src}->{tgt}");
+        }
+        // Apple 翻譯不能用（缺語言包）：照原流程，讓 Apple AI（未經比對）兜底
+        assert!(!fallback_skips_fm("zh", "en", &Err(ProviderError::NotInstalled)));
+    }
+
+    #[test]
+    fn cloud_first_fallback_cjk_to_latin_skips_apple_ai() {
+        // #33 方案 B：中翻英退回本機不跑 Apple AI，直接 Apple 翻譯完整模式（不用會造字的快速模式）
+        for src in ["zh", "ja"] {
+            let f = with_ll(fake(OK, (Ok(()), Ok("Translated text."))), Ok("ll"));
+            let r = cloud_first_outcome(&f, src, "en", "短句", mt_failed(ProviderError::Network("x".into()))).ok().unwrap();
+            assert_eq!((r.origin, r.text.as_str()), (Origin::Apple, "Translated text."), "{src}");
+            assert_eq!(r.fallback_notice.as_deref(), Some("連不上 Google，已改用本機翻譯"));
+            assert_eq!(f.engines(), vec![Engine::AppleTranslation], "{src}：不跑 Apple AI");
+            assert_eq!(f.at_runs(), vec![Strategy::HighFidelity]);
+        }
+        // 完整模式失敗：以雲端錯誤為主，接本機原因
+        let f = fake(OK, (Ok(()), Err(ProviderError::Timeout)));
+        let e = cloud_first_outcome(&f, "zh", "en", "短句", mt_failed(ProviderError::Network("x".into()))).err().unwrap();
+        assert_eq!(e.engine, Engine::Mt(Provider::Google));
+        assert!(matches!(e.local.as_deref().map(|l| &l.error), Some(ProviderError::Timeout)));
+        // 缺語言包：照原流程 → Apple AI（未經比對）
+        let f = fake((Ok(()), Ok("Translated text.")), (Err(ProviderError::NotInstalled), Ok("x")));
+        let r = cloud_first_outcome(&f, "zh", "en", "短句", mt_failed(ProviderError::Network("x".into()))).ok().unwrap();
+        assert_eq!((r.origin, r.pack_missing), (Origin::AiUnverified, true));
+        // 英翻繁中照舊：Apple AI＋比對
+        let f = fake(OK, OK);
+        let r = cloud_first_outcome(&f, "en", "zh-TW", "hello", mt_failed(ProviderError::Network("x".into()))).ok().unwrap();
+        assert_eq!(r.origin, Origin::Ai);
+        assert!(f.engines().contains(&Engine::AppleFm));
     }
 
     #[test]
