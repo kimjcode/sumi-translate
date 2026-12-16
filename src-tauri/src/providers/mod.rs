@@ -263,26 +263,31 @@ pub async fn translate(
 }
 
 /// MT 連線階段的等待上限：本機優先 5 秒；雲端優先 3 秒（Kim 2026-12-14 Q6：弱網或假連線時早點退回本機）。
-/// 整個請求的上限兩者都是 10 秒。
 pub fn mt_connect_timeout(cloud_first: bool) -> std::time::Duration {
     std::time::Duration::from_secs(if cloud_first { 3 } else { 5 })
 }
 
-fn http_client_with_connect(connect: std::time::Duration) -> reqwest::Client {
+/// MT 整個請求的等待上限：本機優先 10 秒；雲端優先 5 秒（Kim 2026-12-16，issues #31 ①）。
+/// 斷網前建立的連線會被沿用、沒有連線階段可逾時，只能靠這個上限早點退回本機。
+pub fn mt_request_timeout(cloud_first: bool) -> std::time::Duration {
+    std::time::Duration::from_secs(if cloud_first { 5 } else { 10 })
+}
+
+fn http_client_for(cloud_first: bool) -> reqwest::Client {
     reqwest::Client::builder()
-        .connect_timeout(connect)
-        .timeout(std::time::Duration::from_secs(10))
+        .connect_timeout(mt_connect_timeout(cloud_first))
+        .timeout(mt_request_timeout(cloud_first))
         .build()
         .expect("failed to build HTTP client")
 }
 
 pub fn http_client() -> reqwest::Client {
-    http_client_with_connect(mt_connect_timeout(false))
+    http_client_for(false)
 }
 
-/// 雲端優先送 MT 用的 client（連線上限 3 秒，見 `mt_connect_timeout`）。
+/// 雲端優先送 MT 用的 client（連線上限 3 秒、整個請求 5 秒，見 `mt_connect_timeout`／`mt_request_timeout`）。
 pub fn http_client_cloud_first() -> reqwest::Client {
-    http_client_with_connect(mt_connect_timeout(true))
+    http_client_for(true)
 }
 
 /// 遮掉錯誤字串中可能夾帶的 API key（紅線縱深防禦）。
@@ -498,9 +503,11 @@ mod tests {
     }
 
     #[test]
-    fn cloud_first_connects_faster_but_keeps_the_request_limit() {
+    fn cloud_first_gives_up_on_mt_sooner() {
         assert_eq!(mt_connect_timeout(true), std::time::Duration::from_secs(3));
         assert_eq!(mt_connect_timeout(false), std::time::Duration::from_secs(5));
+        assert_eq!(mt_request_timeout(true), std::time::Duration::from_secs(5));
+        assert_eq!(mt_request_timeout(false), std::time::Duration::from_secs(10));
     }
 
     #[test]

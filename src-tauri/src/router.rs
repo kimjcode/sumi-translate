@@ -405,7 +405,7 @@ pub fn prewarm(settings: &Settings) {
 /// 但模型全系統共用、系統自己的 Apple Intelligence 功能可能插隊讓請求多等幾秒，下限不能太短
 /// （逾時時同時跑的 Apple Translation 結果通常已經在手上，多等的只是模型卡住的情況）；
 /// Apple Translation highFidelity 一段約 1.2–1.5 秒，閒置後第一次較慢。
-/// 公式＝起始＋每字預算，夾在上下限之間（約留 2 倍餘裕）。MT 的上限在 reqwest client（10 秒）。
+/// 公式＝起始＋每字預算，夾在上下限之間（約留 2 倍餘裕）。MT 的上限在 reqwest client（本機優先 10 秒、雲端優先 5 秒，見 `providers::mt_request_timeout`）。
 pub fn engine_timeout(engine: Engine, chars: usize) -> std::time::Duration {
     let (base_ms, per_char_ms, min_ms, max_ms) = match engine {
         Engine::AppleFm => (6_000, 15, 6_000, 15_000),
