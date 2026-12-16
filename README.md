@@ -35,6 +35,7 @@ Sumi is built for exactly that: the Glance popup never takes focus, and ⌘↩ e
 ### 2. Workbench: a bilingual desk for reading and editing
 
 - In Glance, press ⌘↩ (or click expand) to open a two-column workbench.
+  > Sumi only listens and never blocks keys, so the app you're in **also receives that ⌘↩**. If your cursor is in an email or chat box, it may send the message; click expand instead.
 - **The source is editable and retranslates itself:** change the source text and Sumi retranslates after a 400 ms pause. Great for polishing an English email or PR description.
 - **Click a word for the dictionary:** click any English word in the source to see a local dictionary card.
 - **Blank canvas:** double-press ⌘C without copying anything new and you get an empty Workbench to use as a translation sandbox.
@@ -80,11 +81,11 @@ The full what and why is in [docs/PRD.md](docs/PRD.md) and settled technical dec
 4. Open Sumi. The first time, macOS says **"Sumi.app" Not Opened**: Apple could not verify it is free of malware, because Sumi **isn't notarized by Apple**. Click **Done**.
 5. Open **System Settings → Privacy & Security** (newer macOS versions may name this pane differently), scroll down to **"Sumi.app" was blocked to protect your Mac**, and click **Open Anyway** next to it.
 6. A last dialog asks **Open "Sumi.app"?**: click **Open Anyway** again, and enter your password if asked. You only need to do this once.
-7. Grant Accessibility access as described in [First-time setup](#first-time-setup).
+7. Grant Input Monitoring access as described in [First-time setup](#first-time-setup).
 
 > **Why isn't it notarized?** Notarization needs a paid Apple Developer membership. Instead, every release is built in the open by GitHub Actions, with a checksum and build provenance you can check yourself (step 2). **Please don't turn off Gatekeeper to open Sumi.**
 
-> **After updating to a new version**, the previous Accessibility permission stops working and you need to remove Sumi from the list and grant it again (see [First-time setup](#first-time-setup)). This is a known cost of an un-notarized app and will go away once releases are properly signed.
+> **After updating to a new version**, the previous Input Monitoring permission may stop working and you need to remove Sumi from the list and grant it again (see [First-time setup](#first-time-setup)). This is a known cost of an un-notarized app and will go away once releases are properly signed.
 
 ## Build from source
 
@@ -120,14 +121,16 @@ npm run tauri build
 
 On first launch a settings window walks you through setup. After that Sumi stays hidden; open it again from the ink seal in the menu bar → 設定… (Settings…).
 
-### 1. Grant Accessibility access
+### 1. Grant Input Monitoring access
 
-Sumi is triggered by double-pressing `⌘C`, which needs macOS **Accessibility** permission. Click 啟用權限 (Enable permission) in settings and approve it in the system dialog. Sumi starts working right away without a restart (if nothing happens within 10 seconds, restart it once).
+Sumi is triggered by double-pressing `⌘C`, which needs macOS **Input Monitoring** permission. It only lets Sumi listen to the keyboard: it can't read your data or control other apps. Sumi does **not** ask for Accessibility (renamed "System & App Protection Override" in macOS 27.3), which is a much broader permission.
 
-> Sumi only detects the trigger key and **never records anything you type**.
+Click 啟用權限 (Enable permission) in settings. Sumi opens **System Settings → Privacy & Security → Input Monitoring**; from macOS 27.3 there may be no system dialog, so click **+**, add Sumi and turn it on (your password is required). If the settings page says Sumi hasn't received any keys yet, quit Sumi from the menu bar and open it again.
+
+> Sumi only listens and never blocks or changes your keys. It only detects the trigger key and **never records anything you type**.
 
 > **Permission stopped working?** (a known issue with unsigned builds)
-> Releases aren't signed with an Apple Developer ID, so after every update or rebuild the previous Accessibility permission stops working (the list shows it on, but it has no effect). Fix: in the Accessibility list, **remove Sumi (−) and grant it again** (just toggling the switch doesn't help). The 重新檢查 (Check again) button in settings helps you confirm.
+> Releases aren't signed with an Apple Developer ID, so after every update or rebuild the previous permission may stop working (the list shows it on, but it has no effect). Fix: in the Input Monitoring list, **remove Sumi (−) and add it again with +** (just toggling the switch doesn't help). The 重新檢查 (Check again) button in settings helps you confirm.
 
 ### 2. Add an API key
 
@@ -146,7 +149,7 @@ The default is language pairing Traditional Chinese ⇄ English (direction detec
 
 > This only matters if you **build it yourself or run `npm run tauri dev`**. Skip it if you use the released app.
 
-- **Accessibility permission** must go to the app that runs the command. In dev mode that's usually your terminal (Terminal, iTerm, VS Code), not Sumi itself.
+- **Input Monitoring permission** must go to the app that runs the command. In dev mode that's usually your terminal (Terminal, iTerm, VS Code), not Sumi itself.
 - **The first translation after each launch may show a Keychain password prompt once or twice**: the `tauri dev` binary is unsigned and changes on every rebuild, so Keychain doesn't recognize it. The packaged app doesn't do this.
 
 ---

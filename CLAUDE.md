@@ -50,6 +50,7 @@ docs/           PRD、architecture
 - **翻譯剪貼簿文字的模型 session 永遠不給工具**（tool calling、檔案、網路、捷徑都不行）；模型輸出只當純文字顯示。原文可能夾帶給 AI 的指令，模型會照做，目前只能改變顯示的字；一旦給工具，惡意原文就能讓它真的去做事（決策 0.5、資安審查）。
 - 只用本機模型（`SystemLanguageModel`），**不用** `PrivateCloudComputeLanguageModel` 或任何雲端模型做翻譯。
 - **新增任何 Rust crate 或 npm 套件前先問我**，並說明用途；供應鏈風險自己把關。
+- **鍵盤監聽只能只聽不攔（ListenOnly），不得攔截或注入事件。** 會攔截／修改事件的 tap 需要「覆蓋系統與 App 防護」這類整機控制權限，Sumi 只用「輸入監控」（D15）。
 
 ## 架構不可塌陷的設計（很容易被做錯）
 - **兩種模式不可合併成一個**：Glance 不搶 focus、唯讀、快閃即關；Workbench 才拿 focus、可編輯。
@@ -59,7 +60,7 @@ docs/           PRD、architecture
 
 ## macOS 技術注意點
 - 雙擊 `⌘C` 偵測需 **CGEventTap / rdev 等級**的全域鍵盤監聽，**Tauri 內建 global-shortcut 做不到雙擊判定**。
-- 此功能需 **Accessibility（輔助使用）權限**：必須實作 onboarding——說明用途、引導開啟、偵測授權狀態。沒有「0 設定」這回事。
+- 此功能需 **輸入監控（Input Monitoring）權限**（`CGPreflightListenEventAccess`），**不用** Accessibility：必須實作 onboarding——說明用途、引導開啟、偵測授權狀態。沒有「0 設定」這回事。macOS 27.3 起系統不一定跳授權框（要打開「輸入監控」頁教使用者按＋加入 Sumi），Accessibility 也改名「覆蓋系統與 App 防護」；沒權限時 tap 照樣建立成功、只是收不到鍵盤，守門一律用 preflight（D15、issues #30）。
 - Glance 浮窗用 non-activating panel（不奪取前景 App 焦點）。
 - 剪貼簿讀取用 Tauri clipboard plugin 或 `arboard`。
 - 發布目前只做 ad-hoc 簽章（D13）；正式版 `v1.0.0` 再接 Developer ID 簽章 + 公證（Gatekeeper）。

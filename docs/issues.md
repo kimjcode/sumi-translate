@@ -259,6 +259,16 @@
   - 測試：vitest 假計時器（預覽快／慢 × 最終／非最終、失敗、打字作廢、手動中斷）；Rust 預覽 `final` 判定。
 - **狀態**：Fixed（待實機驗證：貼**中文**超過 500 字，先確認右上角是「→ EN」）
 
+### 30. macOS 27.3 要求 Sumi「覆蓋系統與 App 防護」，權限範圍過大
+- **症狀**：升級 macOS 27.3 後，原「輔助使用」變成「覆蓋系統與 App 防護」，按「啟用權限」不再跳系統框，只出現在「最近要求」；授權頁警告可讀取訊息、郵件、照片、所有輸入。
+- **根因**：Sumi 以 `AXIsProcessTrusted` 當鍵盤監聽的守門條件，但實際只用 ListenOnly 的 CGEventTap，不需要 Accessibility；27.3 把 Accessibility 改成整機控制等級的權限。只聽不攔的鍵盤監聽歸「輸入監控」（`kTCCServiceListenEvent`）。
+- **修法**（D15）：
+  - `monitor/accessibility.rs` 改名 `permission.rs`：守門改 `CGPreflightListenEventAccess`、要求改 `CGRequestListenEventAccess`（`extern "C"`，不新增 crate）。沒權限時 tap 仍建立成功、只是收不到鍵盤，所以一律看 preflight。
+  - 「啟用權限」＝要求權限＋打開「輸入監控」頁（`Privacy_ListenEvent`），文案說明 27.3 不一定跳框、要按＋加入 Sumi。
+  - `permission_status` 三態（denied／pending／ready）：權限已給但監聽還沒收到其他 App 的按鍵時，設定頁提醒可能要重開 Sumi，不誤報已就緒。log 新增只記一次的 `first keyboard event received after listener start`（不含鍵碼）。
+  - M3（⌘↩ 會穿透到前景 App）：只聽不攔擋不下，Kim 拍板保留 ⌘↩＋設定頁與 README 加穿透提醒（方案 ⑤），快捷鍵選項記進 backlog。
+- **狀態**：已修，待實機驗證（授權後不重開 vs 重開是否生效 → 決定要不要加「重新啟動 Sumi」按鈕；重打包後授權是否同樣失效）
+
 ## 已知取捨與排查線索（非缺陷 · 對應 audit L2/L3）
 
 > 這節記「已知、目前可接受、不打算改」的點，避免日後被當新 bug 重查。

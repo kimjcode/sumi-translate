@@ -62,7 +62,7 @@
 - **數字比對**的邊界：「一點」（一點點）、「一時」不是時間；`3:00 PM`↔`下午3點` 要相等（0 不比）；千分位逗號；國字數字到 9999；英文 one–twelve 與月份。spike 單元測試 `injection_guard_tests` 可直接搬。
 - **模型共用與限速**（Apple 開發者論壇整理，主控核對，2026-12-12）：裝置端模型全系統共用、一次只處理一個請求；Glance 不搶焦點，系統視角永遠是「背景」程序，**用電池＋背景最容易被限速**（spike 150 次探測與 Kim 實測都在插電，電池還沒測）。對應做法：一律 `respond` 不用 `streamResponse`；`apple_ffi::fm_translate` 同一時間只放一個請求（逾時後仍在背景跑的也算，Swift 回呼回來才放開），第二個回 `Busy` 直接改走 Apple Translation；**被限速時可能被報成 guardrailViolation**，所以 guardrail／rateLimited／busy 都當「這次不可用」、不重試，log 記 `guardrail_or_rate_limited`、使用者訊息只說「暫時無法使用，請稍後再試」，不斷定內容被擋；模型逾時下限放寬到 6 秒（系統功能可能插隊）。注入防線同時跑的是 Apple Translation，不在同一佇列。
 - **Cargo.lock** 把 `time` 釘在 0.3.47，升級依賴勿拉回 0.3.48。
-- 每次重新打包，ad-hoc 簽章會變，Kim 要在「輔助使用」先 − 再 ＋ Sumi。
+- 每次重新打包，ad-hoc 簽章會變，Kim 要在「輸入監控」先 − 再 ＋ Sumi（2026-12-16 起改用輸入監控，D15；舊的「覆蓋系統與 App 防護／輔助使用」裡的 Sumi 可移除）。
 
 ## 紅線（違反就停）
 
@@ -81,8 +81,8 @@
 ## 跟 Kim 溝通
 
 - **全部用繁體中文**，結論先講、再列證據，一個畫面內。稱 Kim 或 they/them。
-- 需要 Kim 重開 App 時：**先給打開「輔助使用」設定的指令，再給啟動指令**，各自一個 bash 區塊：
-  - `open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"`
+- 需要 Kim 重開 App 時：**先給打開「輸入監控」設定的指令，再給啟動指令**，各自一個 bash 區塊：
+  - `open "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"`
   - `open "/Users/kimj/雜項/Claude code/Project4_Sumi/src-tauri/target/release/bundle/macos/Sumi.app"`（若舊的還開著，先 `pkill -x sumi`）
 - Kim 偏好 Glance 譯完後整段一次顯示，不要逐字串流。
 - 不要結束 Kim 自己開的 Sumi；只停你自己啟動的行程。
@@ -158,3 +158,8 @@
   - 設定頁「翻譯順序」三選一＋說明、key 旁說明、DeepL 免費層提醒。
   - 文件：D14 修訂、PRD §4.4／§4.6／§7.1／§7.2／§9、ui-spec §6、README 隱私段。`CLAUDE.md` 未改（建議改法交主控）。
   - `cargo test --lib` 205 綠、`tsc`＋`npm test` 75 綠。待 Kim 實機驗收雲端優先各項，之後續測階段三、四。
+- 2026-12-16：**權限改用「輸入監控」＋M3（review-bridge 16、17；Kim 拍板 A、C、D，B 更正為方案 ⑤；issues #30、D15）**：
+  - `monitor/accessibility.rs` → `permission.rs`（`CGPreflightListenEventAccess`／`CGRequestListenEventAccess`，`extern "C"`、不新增 crate）；監聽等 preflight 才建 tap；log `waiting for Input Monitoring permission…`／`Input Monitoring permission OK…`／只記一次的 `first keyboard event received after listener start`（只算送往其他 App 的按鍵）。
+  - 指令改名 `permission_status`（denied／pending／ready）、`request_permission`（要求＋開 `Privacy_ListenEvent`）、`open_permission_settings`；設定頁 pending 時提醒可能要重開 Sumi。
+  - M3：一度取消 ⌘↩（`915f2fd`），Kim 更正後以 `5c17134` 還原；改在設定頁「觸發與浮窗」加穿透提醒，README 同步；快捷鍵選項記進 backlog。
+  - `CLAUDE.md` 紅線加「鍵盤監聽只能只聽不攔」。`cargo test --lib` 205 綠、`tsc`＋`npm test` 75 綠。待 Kim 實機：授權後不重開 vs 重開（決定要不要「重新啟動 Sumi」按鈕）。
