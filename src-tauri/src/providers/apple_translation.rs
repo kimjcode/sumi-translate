@@ -2,9 +2,9 @@
 //! 本機翻譯，文字不離開 Mac。session 依語言對快取在 Swift 端。
 //! 紅線：不 log 原文或譯文。
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub use super::apple_ffi::Strategy;
 use super::apple_ffi::{self, BridgeError, PackStatus};
@@ -59,19 +59,38 @@ pub fn translate_blocking(
 }
 
 /// 「這個語言對的 lowLatency 會失敗」的記憶體快取（例如這台 Mac 的法文→繁中幾毫秒內就回錯誤）。
-/// 記下後同一語言對直接用 highFidelity 當參照，不重複失敗。App 重開就清掉。
+/// 記下後同一語言對直接用 highFidelity 當參照，不重複失敗。
+/// 標記 5 分鐘後過期（issues #32）：離線時的 not_installed 等暫時性錯誤不能記到 App 重開；
+/// 真的不支援的語言對過期後只多試一次（失敗約 5 ms）。
+pub const LOW_LATENCY_UNSUPPORTED_TTL: Duration = Duration::from_secs(5 * 60);
+
 #[derive(Default)]
-pub struct LowLatencyUnsupported(Mutex<HashSet<String>>);
+pub struct LowLatencyUnsupported(Mutex<HashMap<String, Instant>>);
 
 impl LowLatencyUnsupported {
     fn key(src: &str, tgt: &str) -> String {
         format!("{}>{}", apple_code(src), apple_code(tgt))
     }
     pub fn contains(&self, src: &str, tgt: &str) -> bool {
-        self.0.lock().expect("ll cache poisoned").contains(&Self::key(src, tgt))
+        self.expires_in(src, tgt).is_some()
+    }
+    /// 還在標記中時回剩餘時間；沒標記或已過期回 None。
+    pub fn expires_in(&self, src: &str, tgt: &str) -> Option<Duration> {
+        self.expires_in_at(src, tgt, Instant::now())
     }
     pub fn insert(&self, src: &str, tgt: &str) {
-        self.0.lock().expect("ll cache poisoned").insert(Self::key(src, tgt));
+        self.insert_at(src, tgt, Instant::now());
+    }
+    fn expires_in_at(&self, src: &str, tgt: &str, now: Instant) -> Option<Duration> {
+        let map = self.0.lock().expect("ll cache poisoned");
+        let expiry = *map.get(&Self::key(src, tgt))?;
+        (expiry > now).then(|| expiry - now)
+    }
+    fn insert_at(&self, src: &str, tgt: &str, now: Instant) {
+        self.0
+            .lock()
+            .expect("ll cache poisoned")
+            .insert(Self::key(src, tgt), now + LOW_LATENCY_UNSUPPORTED_TTL);
     }
 }
 
@@ -124,6 +143,20 @@ mod tests {
         assert!(c.contains("fr", "zh"), "同一個 Apple 語言碼（zh-Hant）視為同一語言對");
         assert!(!c.contains("ja", "zh-TW"));
         assert!(!c.contains("zh", "fr"), "方向不同是不同語言對");
+    }
+
+    #[test]
+    fn low_latency_mark_expires_after_ttl() {
+        let c = LowLatencyUnsupported::default();
+        let t0 = Instant::now();
+        c.insert_at("en", "zh-TW", t0);
+        let just_before = t0 + LOW_LATENCY_UNSUPPORTED_TTL - Duration::from_secs(1);
+        assert_eq!(c.expires_in_at("en", "zh-TW", just_before), Some(Duration::from_secs(1)));
+        assert_eq!(c.expires_in_at("en", "zh-TW", t0 + LOW_LATENCY_UNSUPPORTED_TTL), None, "滿 5 分鐘就過期");
+        // 過期後再失敗：重新記 5 分鐘。
+        let later = t0 + LOW_LATENCY_UNSUPPORTED_TTL * 2;
+        c.insert_at("en", "zh-TW", later);
+        assert_eq!(c.expires_in_at("en", "zh-TW", later), Some(LOW_LATENCY_UNSUPPORTED_TTL));
     }
 
     #[test]

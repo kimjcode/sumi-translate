@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::providers::apple_translation::{LowLatencyUnsupported, Strategy};
+use crate::providers::apple_translation::{LowLatencyUnsupported, Strategy, LOW_LATENCY_UNSUPPORTED_TTL};
 use crate::providers::{self, Provider, ProviderError};
 use crate::settings::Settings;
 
@@ -480,7 +480,7 @@ impl AppleBackend for SystemApple {
 }
 
 /// 注入防線的比對參照（計畫 1.5，3b）：先用 lowLatency（同時跑約 0.24 秒，不拖慢模型）；
-/// 失敗就立刻改跑 highFidelity，並記下這個語言對不支援 lowLatency，之後直接走 highFidelity。
+/// 失敗就立刻改跑 highFidelity，並記下這個語言對不支援 lowLatency，5 分鐘內直接走 highFidelity（標記會過期，issues #32）。
 /// 逾時不記（可能只是這次卡住）。回傳參照與它用的策略；兩種都拿不到回 highFidelity 的錯誤。
 fn reference_translation(
     backend: &impl AppleBackend,
@@ -496,8 +496,9 @@ fn reference_translation(
             Err(e) => {
                 cache.insert(src, tgt);
                 log::warn!(
-                    "apple-translation lowLatency failed ({}); {src}->{tgt} uses highFidelity from now on",
-                    e.log_code()
+                    "apple-translation lowLatency failed ({}); {src}->{tgt} uses highFidelity for the next {}s",
+                    e.log_code(),
+                    LOW_LATENCY_UNSUPPORTED_TTL.as_secs()
                 );
             }
         }
@@ -523,8 +524,9 @@ fn long_text_low_latency(
             Err(e) => {
                 cache.insert(src, tgt);
                 log::warn!(
-                    "apple-translation lowLatency failed ({}); {src}->{tgt} uses highFidelity from now on",
-                    e.log_code()
+                    "apple-translation lowLatency failed ({}); {src}->{tgt} uses highFidelity for the next {}s",
+                    e.log_code(),
+                    LOW_LATENCY_UNSUPPORTED_TTL.as_secs()
                 );
             }
         }
@@ -854,7 +856,8 @@ fn preview_blocking(backend: &impl AppleBackend, src: &str, tgt: &str, text: &st
         return Preview::Unavailable(e);
     }
     let cache = backend.low_latency_unsupported();
-    if cache.contains(src, tgt) {
+    if let Some(left) = cache.expires_in(src, tgt) {
+        log::info!("preview skipped: lowLatency marked unsupported for {src}->{tgt} (expires in {}s)", left.as_secs());
         return Preview::NoFastMode;
     }
     let (r, ms) = timed(|| backend.run_at(Strategy::LowLatency, src, tgt, text));
