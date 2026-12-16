@@ -164,3 +164,4 @@
   - M3：一度取消 ⌘↩（`915f2fd`），Kim 更正後以 `5c17134` 還原；改在設定頁「觸發與浮窗」加穿透提醒，README 同步；快捷鍵選項記進 backlog。
   - `CLAUDE.md` 紅線加「鍵盤監聽只能只聽不攔」。`cargo test --lib` 205 綠、`tsc`＋`npm test` 75 綠。待 Kim 實機：授權後不重開 vs 重開（決定要不要「重新啟動 Sumi」按鈕）。
 - 2026-12-16：**授權後需重開 → 加「重新啟動 Sumi」按鈕（Kim 實測＋拍板，issues #30、D15-C）**：新指令 `restart_app`（`AppHandle::restart()`，自訂指令不需 capability）；設定頁只在 pending 顯示按鈕（`permission.ts` 的 `showRestartButton`，有測試）；onboarding 加「系統詢問時按『結束並重新打開』」。`cargo test --lib` 205 綠、`tsc`＋`npm test` 76 綠。待 Kim 實機按按鈕驗證。
+- 2026-12-16：**Kim 實測 `f472474` 兩點修正（issues #30）**：① onboarding 按過「啟用權限」或展開疑難排解後也顯示「重新啟動 Sumi」（按「稍後」時同一程序內 preflight 不轉 true，停在 denied）；② 設定頁過時的 pending 提醒——main 視窗啟動時隱藏掛載、顯示時沒重查 → `show_settings` 送 `settings://shown`，前端收到／focus／visibilitychange 都重查，未 ready 持續輪詢。`permission.ts` 加 `shouldKeepPolling`、`showRestartButton` 加 onboarding 參數（有測試）。`cargo test --lib` 205 綠、`tsc`＋`npm test` 79 綠。待 Kim 實機驗證。

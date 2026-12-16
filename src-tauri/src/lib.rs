@@ -12,7 +12,7 @@ mod workbench;
 pub use router::live_eval;
 
 use env_logger::Env;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// 前端輪詢用：輸入監控權限與背景監聽狀態。
 /// - `denied`：還沒授權輸入監控
@@ -45,7 +45,8 @@ fn open_permission_settings() {
     monitor::permission::open_settings_pane();
 }
 
-/// 設定頁「重新啟動 Sumi」（只在 pending 時顯示）：macOS 授權輸入監控後要重開才收得到按鍵，
+/// 設定頁「重新啟動 Sumi」（pending，或 onboarding 按過「啟用權限」／展開疑難排解時顯示）：
+/// macOS 授權輸入監控後要重開才收得到按鍵（同一程序內授權狀態可能不更新），
 /// 使用者若在系統提示按了「稍後」，從這裡重開。
 #[tauri::command]
 fn restart_app(app: AppHandle) {
@@ -83,6 +84,11 @@ fn glance_copy(app: AppHandle, text: String) -> Result<(), String> {
     Ok(())
 }
 
+/// 設定視窗每次被叫出時通知前端重查權限狀態（前端常數 `SETTINGS_SHOWN_EVENT`）。
+/// main 視窗啟動時就已建立（隱藏），前端在當時拿到的狀態會過時；隱藏期間 WebKit 可能暫停計時器、
+/// DOM focus 事件也不可靠，所以由後端在顯示時明確通知。
+const SETTINGS_SHOWN_EVENT: &str = "settings://shown";
+
 /// 顯示設定視窗並拿到焦點（accessory 下需先 activate）。tray「設定」、Dock reopen、首次引導共用。
 fn show_settings(app: &AppHandle) {
     windows::activate_app();
@@ -90,6 +96,7 @@ fn show_settings(app: &AppHandle) {
         let _ = main.show();
         let _ = main.unminimize();
         let _ = main.set_focus();
+        let _ = app.emit_to("main", SETTINGS_SHOWN_EVENT, ());
     }
 }
 

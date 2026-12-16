@@ -1,5 +1,13 @@
+import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
-import { api, LANG_OPTIONS, PermissionStatus, Provider, Settings } from "../services/api";
+import {
+  api,
+  LANG_OPTIONS,
+  PermissionStatus,
+  Provider,
+  Settings,
+  SETTINGS_SHOWN_EVENT,
+} from "../services/api";
 import {
   deeplFreeNote,
   ENGINE_ORDER_OPTIONS,
@@ -8,14 +16,14 @@ import {
   keyHint,
   providerName,
 } from "./engineOrder";
-import { showRestartButton } from "./permission";
+import { shouldKeepPolling, showRestartButton } from "./permission";
 import "./SettingsView.css";
 
 export default function SettingsView() {
   const [status, setStatus] = useState<PermissionStatus | null>(null);
   const [checking, setChecking] = useState(false);
 
-  // 立即重查一次（手動按鈕 / 回到視窗時用）。回傳目前狀態。
+  // 立即重查一次（onboarding「重新檢查」按鈕用）。回傳目前狀態。
   const recheck = useCallback(async () => {
     setChecking(true);
     const s = await api.permissionStatus();
@@ -25,27 +33,44 @@ export default function SettingsView() {
   }, []);
 
   // 輪詢到「監聽確實生效」為止：授權後切到設定畫面，但在收到按鍵前持續顯示提醒，
-  // 不在需要重開 Sumi 的情況下誤報「已就緒」。回到視窗時也立即重查。
+  // 不在需要重開 Sumi 的情況下誤報「已就緒」。
+  // main 視窗在 App 啟動時就建立（隱藏）並掛載本元件，隱藏期間 WebKit 可能暫停計時器，
+  // 顯示時畫面會停在啟動當下的狀態——所以每次被叫出（後端 SETTINGS_SHOWN_EVENT）、
+  // 取得焦點、變為可見時都立即重查，並重新排程輪詢。
   useEffect(() => {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const poll = async () => {
-      const s = await api.permissionStatus();
+    const refresh = async () => {
+      let s: PermissionStatus | null = null;
+      try {
+        s = await api.permissionStatus();
+      } catch {
+        // 查詢失敗就維持目前畫面，下一輪再查。
+      }
       if (cancelled) return;
-      setStatus(s);
-      if (s !== "ready") timer = setTimeout(poll, 1000);
+      if (s) setStatus(s);
+      // 只保留一條輪詢鏈：多個觸發同時進來時，以最後完成的那次排程為準。
+      if (timer) clearTimeout(timer);
+      timer = shouldKeepPolling(s) ? setTimeout(refresh, 1000) : undefined;
     };
-    poll();
+    refresh();
     const onFocus = () => {
-      if (!cancelled) recheck();
+      if (!cancelled) refresh();
     };
+    const onVisible = () => {
+      if (!cancelled && document.visibilityState === "visible") refresh();
+    };
+    const unlistenShown = listen(SETTINGS_SHOWN_EVENT, onFocus);
     window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
+      unlistenShown.then((fn) => fn());
       window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [recheck]);
+  }, []);
 
   return (
     <main className="settings-root">
@@ -67,7 +92,6 @@ export default function SettingsView() {
 
 // pending：已授權但還收不到按鍵。macOS 要重開 Sumi 才生效（使用者在系統提示按了「稍後」時會停在這裡）。
 function RestartNotice() {
-  const [restarting, setRestarting] = useState(false);
   return (
     <div className="notice" role="status">
       <p>
@@ -75,18 +99,25 @@ function RestartNotice() {
         雙擊 ⌘C 試試。
       </p>
       <div className="notice-actions">
-        <button
-          className="primary"
-          disabled={restarting}
-          onClick={() => {
-            setRestarting(true);
-            api.restartApp();
-          }}
-        >
-          {restarting ? "重新啟動中…" : "重新啟動 Sumi"}
-        </button>
+        <RestartButton className="primary" />
       </div>
     </div>
+  );
+}
+
+function RestartButton({ className }: { className: string }) {
+  const [restarting, setRestarting] = useState(false);
+  return (
+    <button
+      className={className}
+      disabled={restarting}
+      onClick={() => {
+        setRestarting(true);
+        api.restartApp();
+      }}
+    >
+      {restarting ? "重新啟動中…" : "重新啟動 Sumi"}
+    </button>
   );
 }
 
@@ -98,11 +129,13 @@ function Onboarding({
   checking: boolean;
 }) {
   const [requested, setRequested] = useState(false);
-  const [stillBlocked, setStillBlocked] = useState(false);
+  const [troubleOpen, setTroubleOpen] = useState(false);
+  // 同一程序內授權狀態可能不更新（系統提示按了「稍後」），所以動作過後就給重開按鈕。
+  const showRestart = showRestartButton("denied", { requested, troubleOpen });
 
   const onRecheck = async () => {
     const s = await recheck();
-    if (s === "denied") setStillBlocked(true); // 還是沒過 → 攤開疑難排解
+    if (s === "denied") setTroubleOpen(true); // 還是沒過 → 攤開疑難排解
   };
 
   return (
@@ -142,11 +175,16 @@ function Onboarding({
             <button className="secondary" onClick={onRecheck} disabled={checking}>
               {checking ? "檢查中…" : "重新檢查"}
             </button>
+            {showRestart && <RestartButton className="primary" />}
           </div>
         </>
       )}
 
-      <details className="onboarding-trouble" open={stillBlocked}>
+      <details
+        className="onboarding-trouble"
+        open={troubleOpen}
+        onToggle={(e) => setTroubleOpen(e.currentTarget.open)}
+      >
         <summary>已經授權了，卻還停在這頁？</summary>
         <p>
           多半是因為這版 Sumi 還沒正式簽章，每次重新打包身分會變，系統設定裡那條「Sumi」可能綁到舊版本。
@@ -160,6 +198,15 @@ function Onboarding({
           <li>完全結束 Sumi（⌘Q）再重新打開 → 按「啟用權限」，在「輸入監控」頁按＋重新加入 Sumi</li>
           <li>回到這頁按「重新檢查」即可</li>
         </ol>
+        <p>
+          如果你已經在「輸入監控」打開了 Sumi，但這頁還是沒變（例如系統問要不要「結束並重新打開」時按了「稍後」），
+          按「重新啟動 Sumi」就好。
+        </p>
+        {showRestart && !requested && (
+          <div className="onboarding-actions">
+            <RestartButton className="primary" />
+          </div>
+        )}
       </details>
     </section>
   );

@@ -107,6 +107,8 @@ export type PermissionStatus = "denied" | "pending" | "ready";
 
 export const GLANCE_STATE_EVENT = "glance://state";
 export const GLANCE_WILL_HIDE_EVENT = "glance://will-hide";
+// 後端每次顯示設定視窗時送出（lib.rs `SETTINGS_SHOWN_EVENT`），設定頁收到就重查權限狀態。
+export const SETTINGS_SHOWN_EVENT = "settings://shown";
 
 export const api = {
   permissionStatus: () => invoke<PermissionStatus>("permission_status"),
