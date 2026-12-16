@@ -14,24 +14,35 @@ pub use router::live_eval;
 use env_logger::Env;
 use tauri::{AppHandle, Manager};
 
-/// 前端輪詢用：目前是否已有 Accessibility 權限。
+/// 前端輪詢用：輸入監控權限與背景監聽狀態。
+/// - `denied`：還沒授權輸入監控
+/// - `pending`：權限已給，但監聽還沒收到其他 App 的按鍵（可能要重開 Sumi 才生效）
+/// - `ready`：監聽確實收得到按鍵
 #[tauri::command]
-fn accessibility_status() -> bool {
-    monitor::accessibility::is_trusted()
+fn permission_status() -> &'static str {
+    if !monitor::permission::is_granted() {
+        "denied"
+    } else if monitor::keyboard_events_seen() {
+        "ready"
+    } else {
+        "pending"
+    }
 }
 
-/// 跳系統原生授權框（在 App 自己的說明之後呼叫；一個 session 通常只顯示一次）。
+/// 要求輸入監控權限並打開「輸入監控」設定頁（在 App 自己的說明之後呼叫）。
+/// macOS 27.3 起系統不一定跳框，所以一律同時打開設定頁，讓使用者按＋加入 Sumi。
 #[tauri::command]
-fn request_accessibility(app: AppHandle) {
+fn request_permission(app: AppHandle) {
     let _ = app.run_on_main_thread(|| {
-        monitor::accessibility::request_trust_with_prompt();
+        monitor::permission::request();
+        monitor::permission::open_settings_pane();
     });
 }
 
-/// 手動後路：打開「系統設定 → 隱私權與安全性 → 輔助使用」。
+/// 手動後路：打開「系統設定 → 隱私權與安全性 → 輸入監控」。
 #[tauri::command]
-fn open_accessibility_settings() {
-    monitor::accessibility::open_settings_pane();
+fn open_permission_settings() {
+    monitor::permission::open_settings_pane();
 }
 
 /// Glance 前端回報滑鼠活動 → 重置閒置計時。
@@ -152,9 +163,9 @@ pub fn run() {
 
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
-            accessibility_status,
-            request_accessibility,
-            open_accessibility_settings,
+            permission_status,
+            request_permission,
+            open_permission_settings,
             glance_activity,
             hide_glance,
             pipeline::glance_use_apple,
@@ -197,9 +208,9 @@ pub fn run() {
                     }
                 });
             }
-            // 首次啟動（尚未取得輔助使用權限）→ 顯示設定視窗做 onboarding；
+            // 首次啟動（尚未取得輸入監控權限）→ 顯示設定視窗做 onboarding；
             // 已授權則維持隱形，只留選單列（平常隱形的常駐工具）。
-            if !monitor::accessibility::is_trusted() {
+            if !monitor::permission::is_granted() {
                 show_settings(&handle);
             }
             monitor::spawn(handle);

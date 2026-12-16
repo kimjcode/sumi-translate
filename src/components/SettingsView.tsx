@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, LANG_OPTIONS, Provider, Settings } from "../services/api";
+import { api, LANG_OPTIONS, PermissionStatus, Provider, Settings } from "../services/api";
 import {
   deeplFreeNote,
   ENGINE_ORDER_OPTIONS,
@@ -11,28 +11,28 @@ import {
 import "./SettingsView.css";
 
 export default function SettingsView() {
-  const [trusted, setTrusted] = useState<boolean | null>(null);
+  const [status, setStatus] = useState<PermissionStatus | null>(null);
   const [checking, setChecking] = useState(false);
 
   // 立即重查一次（手動按鈕 / 回到視窗時用）。回傳目前狀態。
   const recheck = useCallback(async () => {
     setChecking(true);
-    const ok = await api.accessibilityStatus();
-    setTrusted(ok);
+    const s = await api.permissionStatus();
+    setStatus(s);
     setChecking(false);
-    return ok;
+    return s;
   }, []);
 
-  // 輪詢權限狀態：授權後自動切到設定畫面，不需重啟。回到視窗時也立即重查
-  // （從系統設定切回 Sumi 即偵測，毋需等輪詢）。
+  // 輪詢到「監聽確實生效」為止：授權後切到設定畫面，但在收到按鍵前持續顯示提醒，
+  // 不在需要重開 Sumi 的情況下誤報「已就緒」。回到視窗時也立即重查。
   useEffect(() => {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
-      const ok = await api.accessibilityStatus();
+      const s = await api.permissionStatus();
       if (cancelled) return;
-      setTrusted(ok);
-      if (!ok) timer = setTimeout(poll, 1000);
+      setStatus(s);
+      if (s !== "ready") timer = setTimeout(poll, 1000);
     };
     poll();
     const onFocus = () => {
@@ -52,10 +52,20 @@ export default function SettingsView() {
         <span className="seal" aria-hidden />
         <span className="wordmark">Sumi</span>
       </header>
-      {trusted === null ? null : trusted ? (
-        <SettingsForm />
-      ) : (
+      {status === null ? null : status === "denied" ? (
         <Onboarding recheck={recheck} checking={checking} />
+      ) : (
+        <>
+          {status === "pending" && (
+            <div className="notice" role="status">
+              <p>
+                已取得「輸入監控」權限，但 Sumi 還沒收到按鍵。請切到其他 App 隨便按一個鍵或雙擊 ⌘C 試試；
+                如果沒反應，請從選單列圖示選「結束 Sumi」，再重新打開。
+              </p>
+            </div>
+          )}
+          <SettingsForm />
+        </>
       )}
     </main>
   );
@@ -65,33 +75,33 @@ function Onboarding({
   recheck,
   checking,
 }: {
-  recheck: () => Promise<boolean>;
+  recheck: () => Promise<PermissionStatus>;
   checking: boolean;
 }) {
   const [requested, setRequested] = useState(false);
   const [stillBlocked, setStillBlocked] = useState(false);
 
   const onRecheck = async () => {
-    const ok = await recheck();
-    if (!ok) setStillBlocked(true); // 還是沒過 → 攤開疑難排解
+    const s = await recheck();
+    if (s === "denied") setStillBlocked(true); // 還是沒過 → 攤開疑難排解
   };
 
   return (
     <section className="onboarding">
       <h1>讓 Sumi 看得到你的觸發鍵</h1>
       <p>
-        Sumi 用全域鍵盤監聽偵測「雙擊 ⌘C」這一個手勢。macOS
-        要求這類監聽必須由你在系統設定中明確授權（輔助使用）。
+        Sumi 用全域鍵盤監聽偵測「雙擊 ⌘C」這一個手勢，需要你在系統設定中開啟「輸入監控」。
+        這個權限只能聽鍵盤，不能讀你的資料、也不能控制其他 App。
       </p>
       <p>
-        Sumi 只比對觸發鍵的鍵碼，不記錄你輸入的內容；剪貼簿文字也只在你雙擊 ⌘C
+        Sumi 只聽不攔：不會擋下或改動你的按鍵，也不記錄你輸入的內容；剪貼簿文字只在你雙擊 ⌘C
         時才讀取。
       </p>
       {!requested ? (
         <button
           className="primary"
           onClick={() => {
-            api.requestAccessibility();
+            api.requestPermission();
             setRequested(true);
           }}
         >
@@ -100,11 +110,12 @@ function Onboarding({
       ) : (
         <>
           <p className="onboarding-followup">
-            在系統跳出的視窗中允許 Sumi，或到設定裡開啟。回到 Sumi 會自動偵測；沒反應就按「重新檢查」。
+            macOS 27.3 起不一定會跳出詢問視窗。請在剛打開的「輸入監控」頁按＋加入 Sumi 並打開開關（需輸入密碼）。
+            回到 Sumi 會自動偵測；沒反應就按「重新檢查」，仍不行請完全結束 Sumi 再重新打開。
           </p>
           <div className="onboarding-actions">
-            <button className="secondary" onClick={() => api.openAccessibilitySettings()}>
-              打開「系統設定 → 輔助使用」
+            <button className="secondary" onClick={() => api.openPermissionSettings()}>
+              打開「系統設定 → 輸入監控」
             </button>
             <button className="secondary" onClick={onRecheck} disabled={checking}>
               {checking ? "檢查中…" : "重新檢查"}
@@ -120,11 +131,11 @@ function Onboarding({
           <b>切換開關沒用</b>，要整條移除再重授：
         </p>
         <ol>
-          <li>系統設定 → 隱私權與安全性 → 輔助使用</li>
+          <li>系統設定 → 隱私權與安全性 → 輸入監控</li>
           <li>
             選到「Sumi」→ 按 <b>減號（−）整條移除</b>（不是只關開關）
           </li>
-          <li>完全結束 Sumi（⌘Q）再重新打開 → 按「啟用權限」重新授權</li>
+          <li>完全結束 Sumi（⌘Q）再重新打開 → 按「啟用權限」，在「輸入監控」頁按＋重新加入 Sumi</li>
           <li>回到這頁按「重新檢查」即可</li>
         </ol>
       </details>

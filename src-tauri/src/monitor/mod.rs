@@ -1,16 +1,17 @@
 //! 全域監聽層：雙擊 ⌘C 偵測、Esc / 點擊浮窗外關閉。OS 層邏輯只放這裡。
 //!
+//! 紅線：tap 一律 ListenOnly（只聽不攔），不得攔截或注入事件——那需要比「輸入監控」大得多的權限。
 //! 鍵盤監聽用手寫 CGEventTap（core-graphics），只讀 keycode 與 modifier flags，
 //! 刻意不做 keycode→字元轉換：TIS/TSM API 在新版 macOS 只能於主執行緒呼叫，
 //! rdev 在監聽 callback 裡呼叫它導致整個 App 被 dispatch assertion 殺掉（見 docs/spike-01.md）。
 
-pub mod accessibility;
 pub mod double_press;
 pub mod filter;
 pub mod pasteboard;
+pub mod permission;
 
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -42,19 +43,28 @@ const KEYCODE_ESCAPE: i64 = 53;
 /// kVK_Return。⌘↩ 展開到 Workbench——同 Esc，浮窗收不到鍵盤事件，只能在這裡攔。
 const KEYCODE_RETURN: i64 = 36;
 
-/// 啟動全域監聽。等到 Accessibility 權限就緒才建立 event tap，
-/// 因此授權後不需重啟 App。
+/// tap 啟動後是否收到過「送往其他 App」的鍵盤事件。授權輸入監控後可能要重開 Sumi 才真的收得到，
+/// 光看權限查詢會誤判「已就緒」；設定頁用這個判斷監聽是否真的生效。
+static KEYBOARD_EVENT_SEEN: AtomicBool = AtomicBool::new(false);
+
+/// 背景監聽是否已實際收到鍵盤事件（設定頁顯示「已就緒」的條件）。
+pub fn keyboard_events_seen() -> bool {
+    KEYBOARD_EVENT_SEEN.load(Ordering::Relaxed)
+}
+
+/// 啟動全域監聽。等到輸入監控權限就緒才建立 event tap。
+/// 授權後可能仍要重開 Sumi 才收得到鍵盤事件（macOS 27.3 待實機確認），見 `keyboard_events_seen`。
 pub fn spawn(app: AppHandle) {
     thread::spawn(move || {
         let mut waited = false;
-        while !accessibility::is_trusted() {
+        while !permission::is_granted() {
             if !waited {
-                log::info!("waiting for Accessibility permission before starting event tap");
+                log::info!("waiting for Input Monitoring permission before starting event tap");
                 waited = true;
             }
             thread::sleep(Duration::from_secs(1));
         }
-        log::info!("Accessibility permission OK, starting global event listener");
+        log::info!("Input Monitoring permission OK, starting global event listener");
         run_listener(app);
     });
 }
@@ -70,7 +80,10 @@ fn run_listener(app: AppHandle) {
 
     let callback = |_proxy: core_graphics::event::CGEventTapProxy, etype, event: &CGEvent| {
         match etype {
-            CGEventType::KeyDown => on_key_down(&app, &detector, &baseline_cc, event),
+            CGEventType::KeyDown => {
+                note_keyboard_event(event);
+                on_key_down(&app, &detector, &baseline_cc, event)
+            }
             CGEventType::KeyUp => {
                 if keycode(event) == KEYCODE_C {
                     detector.borrow_mut().on_release();
@@ -111,7 +124,9 @@ fn run_listener(app: AppHandle) {
     } {
         Ok(t) => t,
         Err(()) => {
-            // 建 tap 失敗（多半是權限問題）時優雅降級：App 照常活著，只是雙擊不會動。
+            // 建 tap 失敗時優雅降級：App 照常活著，只是雙擊不會動。
+            // 注意：沒有輸入監控權限時 tap 照樣建立成功（遮罩含滑鼠事件，系統只移除鍵盤事件），
+            // 不會走到這裡——權限一律用 permission::is_granted() 判斷。
             log::error!("failed to create CGEventTap; double Cmd+C trigger disabled");
             return;
         }
@@ -126,6 +141,20 @@ fn run_listener(app: AppHandle) {
     CFRunLoop::get_current().add_source(&loop_source, unsafe { kCFRunLoopCommonModes });
     tap.enable();
     CFRunLoop::run_current();
+}
+
+/// 第一次收到送往其他 App 的鍵盤事件時記一次 log（不含鍵碼或任何內容），並標記監聽已生效。
+/// 只算其他 App 的事件：Sumi 自己在前景時，沒權限也可能收得到送給自己的按鍵，會誤判。
+fn note_keyboard_event(event: &CGEvent) {
+    if KEYBOARD_EVENT_SEEN.load(Ordering::Relaxed) {
+        return;
+    }
+    let target = event.get_integer_value_field(EventField::EVENT_TARGET_UNIX_PROCESS_ID);
+    if target == i64::from(std::process::id()) {
+        return;
+    }
+    KEYBOARD_EVENT_SEEN.store(true, Ordering::Relaxed);
+    log::info!("first keyboard event received after listener start");
 }
 
 fn keycode(event: &CGEvent) -> i64 {
