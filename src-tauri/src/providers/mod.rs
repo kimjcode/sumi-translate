@@ -267,10 +267,11 @@ pub fn mt_connect_timeout(cloud_first: bool) -> std::time::Duration {
     std::time::Duration::from_secs(if cloud_first { 3 } else { 5 })
 }
 
-/// MT 整個請求的等待上限：本機優先 10 秒；雲端優先 5 秒（Kim 2026-12-16，issues #31 ①）。
+/// MT 整個請求的等待上限：本機優先 10 秒；雲端優先 3 秒（Kim 2026-12-16：#31 ① 由 10 降到 5 秒，#33 再降到 3 秒）。
 /// 斷網前建立的連線會被沿用、沒有連線階段可逾時，只能靠這個上限早點退回本機。
+/// 雲端優先時連線上限（3 秒）等於整體上限，實際由整體上限決定。
 pub fn mt_request_timeout(cloud_first: bool) -> std::time::Duration {
-    std::time::Duration::from_secs(if cloud_first { 5 } else { 10 })
+    std::time::Duration::from_secs(if cloud_first { 3 } else { 10 })
 }
 
 fn http_client_for(cloud_first: bool) -> reqwest::Client {
@@ -285,7 +286,7 @@ pub fn http_client() -> reqwest::Client {
     http_client_for(false)
 }
 
-/// 雲端優先送 MT 用的 client（連線上限 3 秒、整個請求 5 秒，見 `mt_connect_timeout`／`mt_request_timeout`）。
+/// 雲端優先送 MT 用的 client（連線上限 3 秒、整個請求 3 秒，見 `mt_connect_timeout`／`mt_request_timeout`）。
 pub fn http_client_cloud_first() -> reqwest::Client {
     http_client_for(true)
 }
@@ -506,7 +507,8 @@ mod tests {
     fn cloud_first_gives_up_on_mt_sooner() {
         assert_eq!(mt_connect_timeout(true), std::time::Duration::from_secs(3));
         assert_eq!(mt_connect_timeout(false), std::time::Duration::from_secs(5));
-        assert_eq!(mt_request_timeout(true), std::time::Duration::from_secs(5));
+        assert_eq!(mt_request_timeout(true), std::time::Duration::from_secs(3));
+        assert!(mt_connect_timeout(true) <= mt_request_timeout(true), "連線上限不可超過整體上限");
         assert_eq!(mt_request_timeout(false), std::time::Duration::from_secs(10));
     }
 
