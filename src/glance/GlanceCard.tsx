@@ -31,8 +31,7 @@ export default function GlanceCard() {
   const [copied, setCopied] = useState(false);
 
   // 展開到 Workbench：把當下原文 + 譯文帶過去（後端會關掉浮窗、開 Workbench）。
-  // 翻譯中與失敗時也能展開（實機驗收 7.4）：譯文空白，Workbench 自己翻。
-  // 只有滑鼠按鈕，不再用 ⌘↩（只聽不攔的監聽擋不下 ⌘↩，會一起送進前景 App；資安審查 M3）。
+  // 翻譯中也能展開（實機驗收 7.4）：譯文空白，Workbench 自己翻。
   const handleExpand = () => {
     const p = expandPayload(state);
     if (p) api.openWorkbench(p.original, p.translated, p.targetLang, p.origin, p.engine);
@@ -152,16 +151,9 @@ function GlanceContent({
   }
   if (state.kind === "error") {
     return (
-      <>
-        <div className="glance-error">
-          <p>{state.message}</p>
-        </div>
-        <div className="glance-actions">
-          <button className="expand-button" onClick={onExpand} title="展開到可編輯的工作台">
-            展開
-          </button>
-        </div>
-      </>
+      <div className="glance-error">
+        <p>{state.message}</p>
+      </div>
     );
   }
 
@@ -185,7 +177,7 @@ function GlanceContent({
           disabled={expandPayload(state) === null}
           title="展開到可編輯的工作台"
         >
-          展開
+          展開 ⌘↩
         </button>
       </header>
       <p className="glance-original">
@@ -229,7 +221,7 @@ function GlanceContent({
       {state.kind === "result" && packHint(state.origin, state.pack_missing) && (
         <p className="glance-hint">{packHint(state.origin, state.pack_missing)}</p>
       )}
-      <footer className="glance-footer">esc 關閉</footer>
+      <footer className="glance-footer">esc 關閉 · ⌘↩ 展開</footer>
     </>
   );
 }
